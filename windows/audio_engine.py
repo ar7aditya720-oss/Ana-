@@ -198,7 +198,7 @@ class WindowsAudioEngine:
         self._model: Model | None = None
         self._last_wake_time = 0.0
         self._last_matched_partial = ""
-        self.whisper = FasterWhisperAdapter(cfg.get("whisper_model", "base"))
+        self.whisper = FasterWhisperAdapter(\n            cfg.get("whisper_model", "tiny"), cfg.get("whisper_language", "auto")\n        )\n        self.last_stt_status = "Vosk ready; Whisper loads on first command."
 
         self.clap_detector = DoubleClapDetector(
             min_ms=cfg.get("clap_interval_min_ms", 150),
@@ -224,7 +224,7 @@ class WindowsAudioEngine:
 
     def refresh_config(self, cfg: dict):
         self.cfg = cfg
-        self.whisper.set_model_size(cfg.get("whisper_model", "base"))
+        self.whisper.set_model_size(cfg.get("whisper_model", "tiny"))\n        self.whisper.set_language(cfg.get("whisper_language", "auto"))
         self.clap_detector.update_settings(
             cfg.get("clap_interval_min_ms", 150),
             cfg.get("clap_interval_max_ms", 900),
@@ -375,11 +375,24 @@ class WindowsAudioEngine:
         self._capture_command = False
         pcm = np.concatenate(chunks) if chunks else np.array([], dtype=np.int16)
         final_text = text
-        # Use Faster-Whisper when stt_engine is 'whisper' (or 'auto')
-        if len(pcm) >= 3200 and self.cfg.get("stt_engine", "whisper") in ("whisper", "auto"):
+        # Keep Vosk as the immediate fallback. Whisper is the preferred local
+        # recognizer for complete commands; wake-word detection remains Vosk-only.
+        engine = (self.cfg.get("stt_engine", "whisper") or "whisper").lower()
+        if len(pcm) >= 5600 and engine in ("whisper", "auto"):
             res = self.whisper.speech_to_text(pcm, 16000)
             if res.get("ok") and res.get("text"):
                 final_text = res["text"]
+                self.last_stt_status = (
+                    f"Faster-Whisper ({res.get('language') or 'auto'}, "
+                    f"{res.get('confidence', 0.0):.0%} estimated segment confidence)"
+                )
+            else:
+                reason = res.get("error") or "No speech recognized"
+                self.last_stt_status = f"Vosk fallback used; Whisper: {reason}"
+                if not final_text:
+                    final_text = ""
+        else:
+            self.last_stt_status = "Vosk (configured engine or audio too short)"
         if self.on_command_captured:
             self.on_command_captured(final_text, pcm)
 
