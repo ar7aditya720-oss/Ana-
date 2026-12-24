@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+env/
+
+# Environment and private configuration
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+local.properties
+
+# Android / Gradle
+.gradle/
+build/
+.idea/
+*.apk
+*.aab
+
+# Local models and recordings
+*.gguf
+*.safetensors
+*.onnx
+recording.wav
+*.log
+
+# Windows
+Thumbs.db
+.DS_Store

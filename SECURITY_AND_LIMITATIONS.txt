@@ -1,0 +1,20 @@
+SECURITY / PLATFORM LIMITATIONS
+===============================
+1. Voice identity verification: Ana extracts local 52-dimensional MFCC speaker embeddings
+   stored only in app-private storage (voice_profile.json); raw audio is never uploaded.
+   Voice verification is a convenience layer and is NOT a replacement for hardware biometrics
+   against replay attacks. Sensitive actions (such as deleting your voice profile) use
+   Android BiometricPrompt / device credentials.
+2. Offline wake word ("Hey Ana"): Uses the local Vosk small English model (~40 MB) once
+   downloaded. Accuracy depends on microphone quality and ambient noise; TTS playback
+   automatically mutes the wake/clap listener to avoid self-activation.
+3. Double-clap activation: Uses local DSP transient/crest-factor/high-frequency analysis
+   with configurable sensitivity and interval. Loud sharp noises may occasionally trigger it.
+4. Android background mic: Android OS and manufacturer battery managers (e.g., Samsung)
+   restrict background services and microphone access. A persistent foreground notification
+   is shown whenever background listening is active, and listening stops if force-stopped
+   or if permissions are revoked.
+5. Allow-listed commands only: Neither Android nor Windows executes arbitrary shell commands
+   from recognized speech. App/folder launching uses an allow-listed local index.
+6. Optional LAN bridge: Disabled by default; communicates only over your local network
+   using a shared pairing PIN. No cloud backend or paid API key is required.

@@ -1,0 +1,163 @@
+import os
+import sys
+import tempfile
+import unittest
+import numpy as np
+
+WIN_DIR = os.path.dirname(os.path.abspath(__file__))
+if WIN_DIR not in sys.path:
+    sys.path.insert(0, WIN_DIR)
+
+from audio_engine import DoubleClapDetector, is_wake_phrase
+from commands_win import WindowsCommandRouter
+from intent_learner import AdaptiveIntentLearner
+from local_brain import ALLOWLISTED_INTENTS, OllamaLocalBrain
+from memory_store import MemoryStore
+from pc_index import PcResourceIndex
+from stt_whisper import FasterWhisperAdapter
+from tts_piper import PiperTtsAdapter
+from voice_profile import VoiceProfileManager
+
+
+class AnaWindowsTests(unittest.TestCase):
+    def test_wake_phrase(self):
+        self.assertFalse(is_wake_phrase("hey"))
+        self.assertFalse(is_wake_phrase("hey hey"))
+        self.assertTrue(is_wake_phrase("hey ana"))
+        self.assertTrue(is_wake_phrase("hey assistant"))
+        self.assertFalse(is_wake_phrase("ok"))
+        self.assertFalse(is_wake_phrase("oh"))
+        self.assertFalse(is_wake_phrase("ah"))
+        self.assertFalse(is_wake_phrase("hello world"))
+
+    def test_double_clap_detector(self):
+        hits = []
+        det = DoubleClapDetector(min_ms=150, max_ms=900, sensitivity=0.6, cooldown_ms=2000, on_double_clap=lambda: hits.append(1))
+        quiet = np.full(320, 20, dtype=np.int16)
+        for i in range(20):
+            det.process_frame(quiet, now_ms=1000 + i * 20)
+
+        clap = np.full(320, 30, dtype=np.int16)
+        clap[:60:2] = 14000
+        clap[1:60:2] = -14000
+
+        det.process_frame(clap, now_ms=2000)
+        for i in range(1, 15):
+            det.process_frame(quiet, now_ms=2000 + i * 20)
+        det.process_frame(clap, now_ms=2400)
+        self.assertEqual(len(hits), 1)
+        # Cooldown rejects immediate repeat
+        det.process_frame(clap, now_ms=2700)
+        det.process_frame(clap, now_ms=3000)
+        self.assertEqual(len(hits), 1)
+
+    def test_adaptive_intent_learner_and_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model_path = os.path.join(tmp, "intent.json")
+            learner = AdaptiveIntentLearner(model_path=model_path)
+            pred = learner.predict("what is the current time")
+            self.assertIsNotNone(pred)
+            self.assertEqual(pred["intent_id"], "time")
+
+            # Teach custom alias
+            learner.learn("my morning tube", "open_youtube", save_alias=True)
+            pred2 = learner.predict("my morning tube")
+            self.assertIsNotNone(pred2)
+            self.assertEqual(pred2["intent_id"], "open_youtube")
+            self.assertTrue(pred2["from_alias"])
+
+    def test_voice_profile_distinguishes_synthetic_speakers(self):
+        def synth(f0, f1, f2):
+            t = np.arange(32000) / 16000.0
+            sig = 0.45 * np.sin(2 * np.pi * f0 * t) + 0.35 * np.sin(2 * np.pi * f1 * t) + 0.20 * np.sin(2 * np.pi * f2 * t)
+            return np.clip(sig * 14000.0, -32767, 32767).astype(np.int16)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vp = VoiceProfileManager(profile_path=os.path.join(tmp, "vp.json"))
+            ok1, _ = vp.add_sample(synth(125.0, 500.0, 1350.0))
+            ok2, _ = vp.add_sample(synth(128.0, 515.0, 1370.0))
+            self.assertTrue(ok1 and ok2)
+
+            acc_same, score_same, _, _ = vp.verify(synth(126.0, 508.0, 1360.0), threshold=0.72)
+            acc_diff, score_diff, _, _ = vp.verify(synth(260.0, 860.0, 2400.0), threshold=0.72)
+            self.assertTrue(acc_same)
+            self.assertFalse(acc_diff)
+            self.assertGreater(score_same, score_diff + 0.2)
+
+    def test_command_router_extracts_searches_and_preserves_basics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            learner = AdaptiveIntentLearner(model_path=os.path.join(tmp, "intent.json"))
+            idx = PcResourceIndex()
+            idx._indexed = True
+            idx.apps = []
+            idx.folders = []
+            router = WindowsCommandRouter(learner=learner, pc_index=idx)
+
+            res_time = router.execute("what time is it")
+            self.assertTrue(res_time["ok"])
+            self.assertEqual(res_time["intent_id"], "time")
+
+            res_date = router.execute("what's today's date")
+            self.assertTrue(res_date["ok"])
+            self.assertEqual(res_date["intent_id"], "date")
+
+            self.assertEqual(router._extract_youtube_search("in youtube search lofi chill"), "lofi chill")
+            self.assertEqual(router._extract_google_search("google internship 2027"), "internship 2027")
+
+    def test_memory_store_and_hinglish_confirmation_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "mem.db")
+            mem = MemoryStore(db_path=db_path)
+            learner = AdaptiveIntentLearner(model_path=os.path.join(tmp, "intent.json"))
+            idx = PcResourceIndex()
+            idx._indexed = True
+            idx.apps = []
+            idx.folders = []
+            router = WindowsCommandRouter(learner=learner, pc_index=idx, memory=mem)
+
+            # Remember & recall
+            r1 = router.execute("remember that my exam is Monday")
+            self.assertTrue(r1["ok"])
+            r2 = router.execute("what do you remember about exam")
+            self.assertIn("Monday", r2["reply"])
+
+            # Forget requires explicit confirmation
+            r3 = router.execute("forget my exam")
+            self.assertIn("Confirm", r3["reply"])
+            self.assertIsNotNone(router.pending_confirmation)
+            r4 = router.execute("no")
+            self.assertEqual(r4["reply"], "Cancelled.")
+            self.assertEqual(len(mem.search_memories("exam")), 1)
+
+            # Hinglish normalization & time
+            r_time = router.execute("kya time hua hai")
+            self.assertTrue(r_time["ok"])
+            self.assertEqual(r_time["intent_id"], "time")
+
+            # Verify allowlist integrity
+            self.assertIn("OPEN_APP", ALLOWLISTED_INTENTS)
+            self.assertNotIn("EXEC_SHELL", ALLOWLISTED_INTENTS)
+            self.assertIsInstance(FasterWhisperAdapter("base"), FasterWhisperAdapter)
+            self.assertIsInstance(PiperTtsAdapter(), PiperTtsAdapter)
+            self.assertIsInstance(OllamaLocalBrain(), OllamaLocalBrain)
+
+    def test_close_never_opens_app(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            learner = AdaptiveIntentLearner(model_path=os.path.join(tmp, "intent.json"))
+            idx = PcResourceIndex()
+            idx._indexed = True
+            idx.apps = [{"label": "Outlook", "norm": "outlook", "kind": "app", "path": "olk.exe"}]
+            idx.folders = []
+            launched = []
+            idx.launch_app = lambda item: launched.append(item["label"]) or True
+            router = WindowsCommandRouter(learner=learner, pc_index=idx)
+
+            for phrase in ("close outlook", "hey close outlook", "please close outlook app", "exit outlook", "Close Outlook."):
+                res = router.execute(phrase)
+                self.assertNotIn(res["intent_id"], ("open_pc_app", "open_email"), f"Unexpected open for {phrase}: {res}")
+                self.assertNotIn("Opening", res["reply"], f"Unexpected reply for {phrase}: {res}")
+                self.assertEqual(launched, [], f"launch_app should not be called for {phrase}")
+
+
+if __name__ == "__main__":
+    unittest.main()

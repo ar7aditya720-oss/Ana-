@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Hey — Personal AI Assistant</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #07080B;
+      --text: #F3F4F6;
+      --glow-color: rgba(56, 189, 248, 0.12);
+    }
+    html, body {
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow-x: hidden;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+    }
+    .ambient-glow {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      background: radial-gradient(circle at 50% 44%, var(--glow-color) 0%, rgba(7, 8, 11, 0) 62%);
+      transition: background 0.8s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .glass-panel {
+      background: rgba(19, 22, 30, 0.72);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .glass-pill {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      color: #D4D4D8;
+      border-radius: 9999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 12px;
+    }
+    .glass-pill.active {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: rgba(56, 189, 248, 0.38);
+      color: #7DD3FC;
+    }
+    header {
+      position: relative;
+      z-index: 10;
+      width: 100%;
+      padding: 28px 16px 4px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .brand { display: flex; align-items: center; gap: 9px; }
+    .dot-wrap { position: relative; width: 10px; height: 10px; display: flex; }
+    .dot-ping {
+      position: absolute; inset: 0; border-radius: 9999px;
+      background: #38BDF8; opacity: 0.65;
+      animation: ping 1.6s cubic-bezier(0,0,0.2,1) infinite;
+    }
+    .dot-core { position: relative; width: 10px; height: 10px; border-radius: 9999px; background: #38BDF8; }
+    @keyframes ping { 75%, 100% { transform: scale(2); opacity: 0; } }
+    .brand-name { font-size: 14px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #E4E4E7; }
+    .hdr-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    main {
+      position: relative;
+      z-index: 10;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 10px 14px;
+      text-align: center;
+      width: 100%;
+    }
+    .state-badge {
+      margin-bottom: 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: 9999px;
+      font-family: ui-monospace, monospace;
+      font-size: 10px;
+      letter-spacing: 0.13em;
+      text-transform: uppercase;
+      color: #38BDF8;
+    }
+    .state-dot { width: 6px; height: 6px; border-radius: 9999px; background: #38BDF8; }
+    .orb-wrap {
+      position: relative;
+      width: 230px;
+      height: 230px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    #anaCanvas { width: 100%; height: 100%; display: block; }
+    .dialogue-box { margin-top: 8px; min-height: 88px; max-width: 500px; width: 100%; }
+    #anaDialogue { font-size: 19px; font-weight: 400; line-height: 1.35; color: #F4F4F5; }
+    #anaSubtext { margin-top: 6px; font-size: 12px; color: #A1A1AA; }
+    .action-pill {
+      display: none;
+      margin-top: 12px;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border-radius: 14px;
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      color: #6EE7B7;
+    }
+    .action-pill.visible { display: inline-flex; }
+    .spin { animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    footer {
+      position: relative;
+      z-index: 10;
+      width: 100%;
+      padding: 6px 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .row-center { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 7px; }
+    .cmd-bar {
+      border-radius: 15px;
+      padding: 6px 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .cmd-prompt { color: #38BDF8; font-family: ui-monospace, monospace; font-size: 13px; padding-left: 4px; }
+    #commandInput {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: #F4F4F5;
+      font-size: 14px;
+      padding: 6px 2px;
+    }
+    #commandInput::placeholder { color: #71717A; }
+    .send-btn {
+      padding: 7px 14px;
+      border-radius: 10px;
+      background: rgba(56, 189, 248, 0.22);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #7DD3FC;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .quick-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 11px;
+      color: #71717A;
+    }
+    .quick-btn {
+      background: none;
+      border: none;
+      color: #A1A1AA;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      font-size: 11px;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="ambientBackdrop" class="ambient-glow"></div>
+
+  <header>
+    <div class="brand">
+      <div class="dot-wrap">
+        <span id="statusPing" class="dot-ping"></span>
+        <span id="statusDot" class="dot-core"></span>
+      </div>
+      <span class="brand-name">HEY</span>
+    </div>
+    <div class="hdr-controls">
+      <button id="ttsToggleBtn" class="glass-pill active" onclick="toggleTTS()">Voice On</button>
+      <button id="orbBtn" class="glass-pill" onclick="toggleOrb()">Floating Orb</button>
+      <button class="glass-pill" onclick="openSettings()">Settings</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="stateBadge" class="glass-panel state-badge">
+      <span id="stateBadgeDot" class="state-dot"></span>
+      <span id="stateBadgeText">PASSIVE LISTENING</span>
+    </div>
+
+    <div id="orbContainer" class="orb-wrap" onclick="handleOrbClick()">
+      <canvas id="anaCanvas"></canvas>
+    </div>
+
+    <div class="dialogue-box">
+      <h1 id="anaDialogue">Tap the orb or say <span style="color:#38BDF8;font-weight:500;">"Hey"</span></h1>
+      <p id="anaSubtext">Offline local assistant • Ready for your command</p>
+      <div id="actionPill" class="glass-panel action-pill">
+        <svg id="actionSpinner" class="spin" width="13" height="13" fill="none" viewBox="0 0 24 24">
+          <circle opacity="0.25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+          <path opacity="0.85" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+        </svg>
+        <svg id="actionCheck" class="hidden" width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+        </svg>
+        <span id="actionPillText">SYS.EXEC // Running...</span>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="row-center">
+      <button id="heyWakeBtn" class="glass-pill" onclick="toggleHeyWake()">"Hey" Wake: Off</button>
+      <button id="clapBtn" class="glass-pill" onclick="toggleDoubleClap()">Double Clap: Off</button>
+      <button class="glass-pill" onclick="openVoiceId()">Voice ID</button>
+      <button class="glass-pill" onclick="stopMic()">Stop Mic</button>
+    </div>
+
+    <form id="commandForm" class="glass-panel cmd-bar" onsubmit="handleTextCommand(event)">
+      <span class="cmd-prompt">&gt;</span>
+      <input id="commandInput" type="text" autocomplete="off"
+        placeholder="Ask Hey (e.g., 'Open WhatsApp', 'In YouTube search...')..." />
+      <button type="submit" class="send-btn">Send</button>
+    </form>
+
+    <div class="quick-row">
+      <button class="quick-btn" onclick="runCmd('Open WhatsApp')">Open WhatsApp</button>
+      <span>•</span>
+      <button class="quick-btn" onclick="runCmd('Open YouTube')">Open YouTube</button>
+      <span>•</span>
+      <button class="quick-btn" onclick="runCmd('Battery status')">Battery</button>
+      <span>•</span>
+      <button class="quick-btn" onclick="runCmd('Turn on flashlight')">Flashlight</button>
+    </div>
+  </footer>
+
+  <script>
+    const STATES = {
+      SLEEPING: 'SLEEPING',
+      CUE_DETECTED: 'CUE_DETECTED',
+      VERIFYING: 'VERIFYING',
+      REJECTED: 'REJECTED',
+      ACTIVE: 'ACTIVE',
+      EXECUTING: 'EXECUTING'
+    };
+
+    let currentState = STATES.SLEEPING;
+    let ttsEnabled = true;
+    let liveAudioLevel = 0;
+
+    const THEME = {
+      SLEEPING: { primary: [56, 189, 248], secondary: [99, 102, 241], glow: 'rgba(56, 189, 248, 0.11)', badgeText: 'PASSIVE LISTENING', color: '#38BDF8' },
+      CUE_DETECTED: { primary: [129, 140, 248], secondary: [56, 189, 248], glow: 'rgba(129, 140, 248, 0.22)', badgeText: 'ACOUSTIC CUE DETECTED', color: '#818CF8' },
+      VERIFYING: { primary: [251, 191, 36], secondary: [56, 189, 248], glow: 'rgba(251, 191, 36, 0.18)', badgeText: 'VERIFYING VOICEPRINT', color: '#FBBF24' },
+      REJECTED: { primary: [244, 63, 94], secondary: [225, 29, 72], glow: 'rgba(244, 63, 94, 0.22)', badgeText: 'VOICE LOCK • DENIED', color: '#F43F5E' },
+      ACTIVE: { primary: [34, 211, 238], secondary: [59, 130, 246], glow: 'rgba(34, 211, 238, 0.24)', badgeText: 'ACTIVE • LISTENING', color: '#22D3EE' },
+      EXECUTING: { primary: [52, 211, 153], secondary: [16, 185, 129], glow: 'rgba(52, 211, 153, 0.20)', badgeText: 'EXECUTING ACTION', color: '#34D399' }
+    };
+
+    const canvas = document.getElementById('anaCanvas');
+    const ctx = canvas.getContext('2d');
+    const ambientBackdrop = document.getElementById('ambientBackdrop');
+    const stateBadge = document.getElementById('stateBadge');
+    const stateBadgeDot = document.getElementById('stateBadgeDot');
+    const stateBadgeText = document.getElementById('stateBadgeText');
+    const statusPing = document.getElementById('statusPing');
+    const statusDot = document.getElementById('statusDot');
+    const anaDialogue = document.getElementById('anaDialogue');
+    const anaSubtext = document.getElementById('anaSubtext');
+    const actionPill = document.getElementById('actionPill');
+    const actionSpinner = document.getElementById('actionSpinner');
+    const actionCheck = document.getElementById('actionCheck');
+    const actionPillText = document.getElementById('actionPillText');
+    const commandInput = document.getElementById('commandInput');
+
+    let visual = {
+      r: 56, g: 189, b: 248,
+      r2: 99, g2: 102, b2: 241,
+      radius: 52, waveAmp: 3, rotationSpeed: 0.01,
+      rippleRadius: 0, rippleAlpha: 0
+    };
+    let phase = 0;
+
+    function setState(newState, customBadge) {
+      currentState = newState;
+      const cfg = THEME[newState] || THEME.SLEEPING;
+      ambientBackdrop.style.setProperty('--glow-color', cfg.glow);
+      stateBadge.style.color = cfg.color;
+      stateBadgeDot.style.background = cfg.color;
+      stateBadgeText.textContent = customBadge || cfg.badgeText;
+      statusPing.style.background = cfg.color;
+      statusDot.style.background = cfg.color;
+      if (newState === STATES.CUE_DETECTED) {
+        visual.rippleRadius = 48;
+        visual.rippleAlpha = 0.85;
+      }
+    }
+
+    function handleOrbClick() {
+      if (window.AndroidHey) window.AndroidHey.startVoiceListen();
+    }
+    function toggleTTS() {
+      ttsEnabled = !ttsEnabled;
+      const btn = document.getElementById('ttsToggleBtn');
+      btn.textContent = ttsEnabled ? 'Voice On' : 'Muted';
+      btn.classList.toggle('active', ttsEnabled);
+      if (window.AndroidHey) window.AndroidHey.setTtsEnabled(ttsEnabled);
+    }
+    function toggleOrb() { if (window.AndroidHey) window.AndroidHey.toggleFloatingOrb(); }
+    function toggleHeyWake() { if (window.AndroidHey) window.AndroidHey.toggleHeyWake(); }
+    function toggleDoubleClap() { if (window.AndroidHey) window.AndroidHey.toggleDoubleClap(); }
+    function openSettings() { if (window.AndroidHey) window.AndroidHey.openSettings(); }
+    function openVoiceId() { if (window.AndroidHey) window.AndroidHey.openVoiceId(); }
+    function stopMic() { if (window.AndroidHey) window.AndroidHey.stopMic(); }
+    function runCmd(c) { if (window.AndroidHey) window.AndroidHey.executeCommand(c); }
+    function handleTextCommand(e) {
+      e.preventDefault();
+      const val = commandInput.value.trim();
+      if (!val) return;
+      commandInput.value = '';
+      runCmd(val);
+    }
+
+    window.onNativeState = function (payload) {
+      try {
+        const d = typeof payload === 'string' ? JSON.parse(payload) : payload;
+        if (d.state) setState(d.state, d.badgeText);
+        if (d.dialogueHtml) anaDialogue.innerHTML = d.dialogueHtml;
+        else if (d.dialogue) anaDialogue.textContent = d.dialogue;
+        if (d.subtext !== undefined) anaSubtext.textContent = d.subtext;
+
+        if (d.heyWake !== undefined) {
+          const b = document.getElementById('heyWakeBtn');
+          b.textContent = d.heyWake ? '"Hey" Wake: On' : '"Hey" Wake: Off';
+          b.classList.toggle('active', !!d.heyWake);
+        }
+        if (d.doubleClap !== undefined) {
+          const b = document.getElementById('clapBtn');
+          b.textContent = d.doubleClap ? 'Double Clap: On' : 'Double Clap: Off';
+          b.classList.toggle('active', !!d.doubleClap);
+        }
+        if (d.orbShowing !== undefined) {
+          document.getElementById('orbBtn').classList.toggle('active', !!d.orbShowing);
+        }
+        if (d.actionText) {
+          actionPill.classList.add('visible');
+          actionPillText.textContent = d.actionText;
+          actionSpinner.classList.toggle('hidden', !!d.actionDone);
+          actionCheck.classList.toggle('hidden', !d.actionDone);
+        } else if (d.clearAction) {
+          actionPill.classList.remove('visible');
+        }
+      } catch (e) {}
+    };
+
+    window.onMicLevel = function (lvl) {
+      liveAudioLevel = Math.max(0, Math.min(1, Number(lvl) || 0));
+    };
+
+    function resizeCanvas() {
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = rect.width * dpr;
+      canvas.height = rect.height * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener('resize', resizeCanvas);
+    function lerp(a, b, t) { return (1 - t) * a + t * b; }
+
+    function animateOrb() {
+      const width = canvas.width / (window.devicePixelRatio || 1);
+      const height = canvas.height / (window.devicePixelRatio || 1);
+      const cx = width / 2, cy = height / 2;
+      ctx.clearRect(0, 0, width, height);
+
+      const targetTheme = THEME[currentState] || THEME.SLEEPING;
+      let targetRadius = 50, targetWave = 3, targetSpeed = 0.012;
+      if (currentState === STATES.SLEEPING) {
+        targetRadius = 48 + Math.sin(phase * 0.8) * 3;
+        targetWave = 2.5 + liveAudioLevel * 18;
+        targetSpeed = 0.01;
+      } else if (currentState === STATES.CUE_DETECTED) {
+        targetRadius = 58; targetWave = 10; targetSpeed = 0.035;
+      } else if (currentState === STATES.VERIFYING) {
+        targetRadius = 54; targetWave = 6; targetSpeed = 0.025;
+      } else if (currentState === STATES.REJECTED) {
+        targetRadius = 46; targetWave = 12 * Math.max(0, Math.sin(phase * 4)); targetSpeed = 0.015;
+      } else if (currentState === STATES.ACTIVE) {
+        targetRadius = 60 + liveAudioLevel * 20;
+        targetWave = 8 + Math.sin(phase * 2.5) * 4 + liveAudioLevel * 26;
+        targetSpeed = 0.028;
+      } else if (currentState === STATES.EXECUTING) {
+        targetRadius = 56; targetWave = 5; targetSpeed = 0.04;
+      }
+
+      visual.r = lerp(visual.r, targetTheme.primary[0], 0.08);
+      visual.g = lerp(visual.g, targetTheme.primary[1], 0.08);
+      visual.b = lerp(visual.b, targetTheme.primary[2], 0.08);
+      visual.r2 = lerp(visual.r2, targetTheme.secondary[0], 0.08);
+      visual.g2 = lerp(visual.g2, targetTheme.secondary[1], 0.08);
+      visual.b2 = lerp(visual.b2, targetTheme.secondary[2], 0.08);
+      visual.radius = lerp(visual.radius, targetRadius, 0.1);
+      visual.waveAmp = lerp(visual.waveAmp, targetWave, 0.12);
+      visual.rotationSpeed = lerp(visual.rotationSpeed, targetSpeed, 0.08);
+      phase += visual.rotationSpeed;
+
+      const c1 = `${Math.round(visual.r)}, ${Math.round(visual.g)}, ${Math.round(visual.b)}`;
+      const c2 = `${Math.round(visual.r2)}, ${Math.round(visual.g2)}, ${Math.round(visual.b2)}`;
+
+      if (visual.rippleAlpha > 0.01) {
+        visual.rippleRadius += 2.5;
+        visual.rippleAlpha *= 0.955;
+        ctx.beginPath();
+        ctx.arc(cx, cy, visual.rippleRadius, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${c1}, ${visual.rippleAlpha})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(phase * 0.7);
+      ctx.beginPath();
+      ctx.arc(0, 0, visual.radius + 24, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(${c1}, 0.14)`;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 10]);
+      ctx.stroke();
+      ctx.restore();
+
+      const haloGrad = ctx.createRadialGradient(cx, cy, visual.radius * 0.2, cx, cy, visual.radius * 1.85);
+      haloGrad.addColorStop(0, `rgba(${c1}, 0.28)`);
+      haloGrad.addColorStop(0.6, `rgba(${c2}, 0.08)`);
+      haloGrad.addColorStop(1, `rgba(${c1}, 0)`);
+      ctx.fillStyle = haloGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, visual.radius * 1.85, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let layer = 0; layer < 3; layer++) {
+        ctx.beginPath();
+        const points = 96, layerOffset = layer * 2.1, layerRadius = visual.radius - layer * 4;
+        for (let i = 0; i <= points; i++) {
+          const angle = (i / points) * Math.PI * 2;
+          const w1 = Math.sin(angle * 3 + phase * 2 + layerOffset) * visual.waveAmp;
+          const w2 = Math.cos(angle * 5 - phase * 1.5 + layerOffset) * (visual.waveAmp * 0.55);
+          const r = layerRadius + w1 + w2;
+          const x = cx + Math.cos(angle) * r, y = cy + Math.sin(angle) * r;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        if (layer === 0) {
+          const coreGrad = ctx.createLinearGradient(cx - visual.radius, cy - visual.radius, cx + visual.radius, cy + visual.radius);
+          coreGrad.addColorStop(0, `rgba(${c1}, 0.35)`);
+          coreGrad.addColorStop(1, `rgba(${c2}, 0.22)`);
+          ctx.fillStyle = coreGrad;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(${c1}, 0.75)`;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = `rgba(${layer === 1 ? c2 : c1}, ${0.42 - layer * 0.1})`;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+      }
+
+      const coreDot = ctx.createRadialGradient(cx, cy, 2, cx, cy, visual.radius * 0.55);
+      coreDot.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+      coreDot.addColorStop(0.4, `rgba(${c1}, 0.45)`);
+      coreDot.addColorStop(1, `rgba(${c1}, 0)`);
+      ctx.fillStyle = coreDot;
+      ctx.beginPath();
+      ctx.arc(cx, cy, visual.radius * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+
+      requestAnimationFrame(animateOrb);
+    }
+
+    window.onload = function () {
+      resizeCanvas();
+      animateOrb();
+    };
+  </script>
+</body>
+</html>
