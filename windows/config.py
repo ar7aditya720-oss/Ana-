@@ -28,6 +28,7 @@ DEFAULT_CONFIG = {
     "mic_device_index": None,
     "stt_engine": "whisper",
     "whisper_model": "tiny",
+    "whisper_language": "auto",
     "ollama_enabled": True,
     "ollama_model": "llama3.2:latest",
     "piper_enabled": True,
