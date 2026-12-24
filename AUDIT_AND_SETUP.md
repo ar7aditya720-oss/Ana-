@@ -22,6 +22,14 @@
 - **LAN bridge (existing, not Ollama):** Android settings configure Windows private IP, port, and shared PIN. Windows binds its bridge on all interfaces only when enabled, and the Settings UI offers an optional inbound firewall rule. Do not expose that port or Ollama to the public internet. Android-to-Windows general LLM chat is not implemented: the existing bridge sends allow-listed commands to the Windows command router.
 - **Voice identity (limitation):** The project has local MFCC voice profiles, but its own security note correctly says this is a convenience layer and not secure speaker verification. Android sensitive profile deletion uses `BiometricPrompt`/device credentials. Do not rely on MFCC voice matching as authentication for sensitive actions.
 
+## Voice recognition update (feature/notype-inspired-stt)
+
+- The Windows requirements now install Faster-Whisper instead of leaving ANA's configured Whisper path as an optional missing dependency.
+- Windows command capture still uses the existing shared microphone stream. Vosk remains responsible for wake-word detection and supplies the fallback transcript; no second microphone stream or Notype application is introduced.
+- Faster-Whisper uses CPU INT8, conservative decoding settings, automatic language detection by default, and can be pinned to a language with `whisper_language` in `%LOCALAPPDATA%\\AnaAssistant\\config.json` (for example `en` or `hi`). This is recognition, not a guarantee of perfect Hinglish transcription.
+- The audio engine records which transcription path was used in `last_stt_status`; surfacing this status in the Settings UI is still pending.
+- This is the first recognition reliability phase, not the full Notype dictation feature. Active-app text insertion, dictation/command mode separation, vocabulary editing, and transcript cleanup are not yet integrated. They should be implemented as a separate opt-in dictation mode so dictated sentences never enter ANA's command router.
+
 ## Windows setup
 
 1. Install 64-bit Python 3.11 or newer and install Ollama separately. Pull the configured model only if it is not already installed; the app does not download an LLM model.
