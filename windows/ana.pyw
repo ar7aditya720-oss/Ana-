@@ -262,11 +262,14 @@ def schedule_auto_hide(ms: int = 2400):
 
 
 def _continue_or_idle():
-    if time.monotonic() < active_session_until and is_vosk_model_ready() and audio_engine and audio_engine.is_running():
-        set_orb_state("ACTIVE", "Listening...")
+    global active_session_until
+    if router and router.pending_confirmation is not None and audio_engine and audio_engine.is_running():
+        active_session_until = time.monotonic() + 20.0
+        set_orb_state("ACTIVE", "Confirm (yes/no)...")
         audio_engine.start_command_capture()
     else:
-        schedule_auto_hide(60000)
+        active_session_until = 0.0
+        schedule_auto_hide(4000)
 
 
 def handle_command(text: str, pcm=None) -> dict:
@@ -276,6 +279,7 @@ def handle_command(text: str, pcm=None) -> dict:
         ok, _, _, msg = voice_profile.verify(pcm, cfg.get("voice_verify_threshold", 0.72))
         if not ok:
             set_orb_state("REJECTED", msg)
+            active_session_until = 0.0
             say(msg, _continue_or_idle)
             return {"ok": False, "reply": msg}
 
@@ -288,19 +292,28 @@ def handle_command(text: str, pcm=None) -> dict:
         hide_orb()
         return res
 
-    if time.monotonic() < active_session_until:
-        active_session_until = time.monotonic() + 60.0
     set_orb_state("EXECUTING" if res["ok"] else "ACTIVE", reply)
     say(reply, _continue_or_idle)
     return res
 
 
 def listen_once():
-    global single_shot_active
+    global single_shot_active, active_session_until
     stop_speaking()
     if single_shot_active:
         return
+    if dictation_ctrl and dictation_ctrl.is_listening():
+        return
     capture_foreground_hwnd()
+
+    # Fast path: reuse already-open shared microphone stream (zero startup delay)
+    if audio_engine and audio_engine.is_running():
+        active_session_until = time.monotonic() + 20.0
+        show_orb(auto_hide_ms=20000)
+        set_orb_state("ACTIVE", "Listening...")
+        audio_engine.start_command_capture()
+        return
+
     single_shot_active = True
     show_orb()
     set_orb_state("ACTIVE", "Listening...")
@@ -308,24 +321,20 @@ def listen_once():
     def worker():
         global single_shot_active
         try:
-            if is_vosk_model_ready():
-                was_bg = audio_engine.is_running()
-                if was_bg:
-                    audio_engine.stop()
-                phrase, pcm = audio_engine.listen_single_shot_offline(timeout_s=6.0)
-                if was_bg:
-                    audio_engine.start()
+            engine = (cfg.get("stt_engine", "whisper") or "whisper").lower()
+            if is_vosk_model_ready() or engine in ("whisper", "auto"):
+                phrase, pcm = audio_engine.listen_single_shot_offline(timeout_s=7.0)
                 if phrase:
                     handle_command(phrase, pcm)
                 else:
                     set_orb_state("SLEEPING", "Say it again.")
-                    schedule_auto_hide(60000)
+                    schedule_auto_hide(4000)
             else:
                 set_orb_state("VERIFYING", "Download speech model in Tray → Settings")
-                schedule_auto_hide(60000)
+                schedule_auto_hide(5000)
         except Exception as e:
             set_orb_state("REJECTED", f"Mic error: {e}")
-            schedule_auto_hide(60000)
+            schedule_auto_hide(5000)
         finally:
             single_shot_active = False
 
@@ -334,28 +343,28 @@ def listen_once():
 
 def on_wake_detected():
     global active_session_until
-    # Wake and clap detectors share one microphone and can fire close together.
-    # Do not create a second session while the current turn is active.
+    # Guard against overlapping wake/clap triggers only during an active turn
     if time.monotonic() < active_session_until:
         return
+    if dictation_ctrl and dictation_ctrl.is_listening():
+        return
+    stop_speaking()
     capture_foreground_hwnd()
-    active_session_until = time.monotonic() + 60.0
-    show_orb(auto_hide_ms=60000)
+    active_session_until = time.monotonic() + 20.0
+    show_orb(auto_hide_ms=20000)
     set_orb_state("ACTIVE", "Listening...")
-    if is_vosk_model_ready():
+    if audio_engine and audio_engine.is_running():
         audio_engine.start_command_capture()
     else:
-        schedule_auto_hide(60000)
+        schedule_auto_hide(4000)
 
 
 def on_bg_command_captured(text: str, pcm):
+    global active_session_until
     if not text:
-        if time.monotonic() < active_session_until and is_vosk_model_ready() and audio_engine and audio_engine.is_running():
-            set_orb_state("ACTIVE", "Listening...")
-            audio_engine.start_command_capture()
-        else:
-            set_orb_state("SLEEPING", "Say it again.")
-            schedule_auto_hide(60000)
+        active_session_until = 0.0
+        set_orb_state("SLEEPING", "Say it again.")
+        schedule_auto_hide(3500)
         return
     handle_command(text, pcm)
 
@@ -371,6 +380,7 @@ def sync_background_services():
                 save_config(cfg)
             else:
                 audio_engine.start()
+        audio_engine.preload_whisper_async()
     if lan_server:
         lan_server.stop()
         if cfg.get("lan_sync_enabled"):

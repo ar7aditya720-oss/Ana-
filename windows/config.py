@@ -30,7 +30,7 @@ DEFAULT_CONFIG = {
     "stt_engine": "whisper",
     "whisper_model": "tiny",
     "whisper_language": "auto",
-    "whisper_beam_size": 3,
+    "whisper_beam_size": 1,
     "whisper_vad_enabled": True,
     "whisper_device": "cpu",
     "dictation_enabled": True,

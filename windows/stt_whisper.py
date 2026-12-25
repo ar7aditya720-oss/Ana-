@@ -24,10 +24,10 @@ class FasterWhisperAdapter:
         self,
         model_size: str = "tiny",
         language: str = "auto",
-        beam_size: int = 3,
+        beam_size: int = 1,
         vad_filter: bool = True,
         device: str = "cpu",
-        min_silence_ms: int = 400,
+        min_silence_ms: int = 500,
         download_root: str = WHISPER_CACHE_DIR,
     ):
         self.model_size = self._validate_model_size(model_size)
@@ -196,13 +196,13 @@ class FasterWhisperAdapter:
             kwargs = {
                 "language": language,
                 "beam_size": self.beam_size,
-                "best_of": self.beam_size,
+                "best_of": max(1, self.beam_size),
                 "temperature": 0.0,
                 "vad_filter": self.vad_filter,
-                "vad_parameters": {"min_silence_duration_ms": self.min_silence_ms},
+                "vad_parameters": {"min_silence_duration_ms": self.min_silence_ms, "speech_pad_ms": 250},
                 "condition_on_previous_text": False,
-                "no_speech_threshold": 0.6,
-                "log_prob_threshold": -1.0,
+                "no_speech_threshold": 0.75,
+                "log_prob_threshold": -1.2,
                 "compression_ratio_threshold": 2.4,
             }
             if initial_prompt:

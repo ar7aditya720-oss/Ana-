@@ -30,11 +30,18 @@ class AnaWindowsTests(unittest.TestCase):
         self.assertFalse(is_wake_phrase("hey"))
         self.assertFalse(is_wake_phrase("hey hey"))
         self.assertTrue(is_wake_phrase("hey ana"))
+        self.assertTrue(is_wake_phrase("hey anna"))
+        self.assertTrue(is_wake_phrase("hi ana"))
+        self.assertTrue(is_wake_phrase("ok ana"))
         self.assertTrue(is_wake_phrase("hey assistant"))
         self.assertFalse(is_wake_phrase("ok"))
         self.assertFalse(is_wake_phrase("oh"))
         self.assertFalse(is_wake_phrase("ah"))
         self.assertFalse(is_wake_phrase("hello world"))
+
+        quiet = np.full(1600, 200, dtype=np.int16)
+        boosted = WindowsAudioEngine._normalize_for_stt(quiet)
+        self.assertGreaterEqual(float(np.mean(np.abs(boosted))), 1000.0)
 
     def test_double_clap_detector(self):
         hits = []

@@ -15,14 +15,46 @@ from stt_whisper import FasterWhisperAdapter
 SetLogLevel(-1)
 
 WAKE_GRAMMAR_JSON = json.dumps(
-    ["hey", "hey hey", "hey ana", "hey assistant", "ok", "okay", "oh", "ah", "uh", "um", "hi", "hello", "yes", "no", "yeah", "[unk]"]
+    [
+        "hey",
+        "hey hey",
+        "hey ana",
+        "hey anna",
+        "hey hana",
+        "hey hannah",
+        "hey assistant",
+        "hi ana",
+        "ok ana",
+        "okay ana",
+        "ok",
+        "okay",
+        "oh",
+        "ah",
+        "uh",
+        "um",
+        "hi",
+        "hello",
+        "yes",
+        "no",
+        "yeah",
+        "[unk]",
+    ]
 )
 
 
 def is_wake_phrase(text: str) -> bool:
     norm = re.sub(r"[^a-z0-9\s]", " ", text.lower())
     norm = re.sub(r"\s+", " ", norm).strip()
-    return norm in ("hey ana", "hey assistant")
+    return norm in (
+        "hey ana",
+        "hey anna",
+        "hey hana",
+        "hey hannah",
+        "hey assistant",
+        "hi ana",
+        "ok ana",
+        "okay ana",
+    )
 
 
 class DoubleClapDetector:
@@ -290,15 +322,17 @@ class WindowsAudioEngine:
         retries = 0
         while self._running:
             try:
-                if self.cfg.get("hey_ana_enabled") and is_vosk_model_ready():
+                if is_vosk_model_ready():
                     if self._model is None:
                         self._model = Model(MODEL_DIR)
-                    if wake_rec is None:
+                    if wake_rec is None and self.cfg.get("hey_ana_enabled"):
                         wake_rec = KaldiRecognizer(self._model, 16000.0, WAKE_GRAMMAR_JSON)
+                    if cmd_rec is None:
                         cmd_rec = KaldiRecognizer(self._model, 16000.0)
 
                 capture_start = 0.0
                 last_speech_change = 0.0
+                speech_started = False
                 last_partial = ""
                 pcm_chunks = []
 
@@ -329,13 +363,10 @@ class WindowsAudioEngine:
                         if self.cfg.get("double_clap_enabled") and not self._capture_command:
                             self.clap_detector.process_frame(samples)
 
-                        if wake_rec is None or cmd_rec is None:
-                            continue
-
                         # Soft AGC boost for quiet laptop microphones before Vosk decoding
                         rms_raw = float(np.sqrt(np.mean(samples.astype(np.float64) ** 2)))
-                        if 120.0 <= rms_raw <= 1800.0:
-                            gain = min(4.0, 2200.0 / rms_raw)
+                        if 100.0 <= rms_raw <= 1800.0:
+                            gain = min(5.0, 2400.0 / rms_raw)
                             boosted = np.clip(samples.astype(np.float64) * gain, -32767, 32767).astype(np.int16)
                             raw_bytes = boosted.tobytes()
                         else:
@@ -346,54 +377,64 @@ class WindowsAudioEngine:
                             if capture_start == 0.0:
                                 capture_start = now
                                 last_speech_change = now
+                                speech_started = False
                                 last_partial = ""
                                 pcm_chunks = []
-                                cmd_rec.Reset()
+                                if cmd_rec is not None:
+                                    cmd_rec.Reset()
                                 self._capture_finalized_text = ""
                             pcm_chunks.append(samples.copy())
 
-                            if cmd_rec.AcceptWaveform(raw_bytes):
-                                segment = json.loads(cmd_rec.Result()).get("text", "").strip()
-                                if segment:
-                                    previous = getattr(self, "_capture_finalized_text", "")
-                                    self._capture_finalized_text = " ".join(filter(None, (previous, segment)))
-                                last_partial = ""
-                            else:
-                                partial = json.loads(cmd_rec.PartialResult()).get("partial", "").strip()
-                                if partial and partial != last_partial:
-                                    last_partial = partial
-                                    last_speech_change = now
-                                    if self.on_partial:
-                                        self.on_partial(partial)
+                            if cmd_rec is not None:
+                                if cmd_rec.AcceptWaveform(raw_bytes):
+                                    segment = json.loads(cmd_rec.Result()).get("text", "").strip()
+                                    if segment:
+                                        previous = getattr(self, "_capture_finalized_text", "")
+                                        self._capture_finalized_text = " ".join(filter(None, (previous, segment)))
+                                        speech_started = True
+                                        last_speech_change = now
+                                    last_partial = ""
+                                else:
+                                    partial = json.loads(cmd_rec.PartialResult()).get("partial", "").strip()
+                                    if partial and partial != last_partial:
+                                        last_partial = partial
+                                        speech_started = True
+                                        last_speech_change = now
+                                        if self.on_partial:
+                                            self.on_partial(partial)
 
                             if rms_raw >= self.cfg.get("capture_voice_threshold", 250):
+                                speech_started = True
                                 last_speech_change = now
                             silence_ms = self.cfg.get("capture_silence_ms", 1000)
                             max_seconds = self.cfg.get("capture_max_seconds", 15.0)
+                            has_text = bool(last_partial or getattr(self, "_capture_finalized_text", ""))
                             if (now - capture_start) > max_seconds or (
-                                (last_partial or getattr(self, "_capture_finalized_text", ""))
+                                (has_text or (cmd_rec is None and speech_started))
                                 and (now - last_speech_change) * 1000 >= silence_ms
                             ):
-                                final_text = json.loads(cmd_rec.FinalResult()).get("text", "").strip() or last_partial
-                                final_text = " ".join(filter(None, (getattr(self, "_capture_finalized_text", ""), final_text)))
+                                final_text = ""
+                                if cmd_rec is not None:
+                                    final_text = json.loads(cmd_rec.FinalResult()).get("text", "").strip() or last_partial
+                                    final_text = " ".join(filter(None, (getattr(self, "_capture_finalized_text", ""), final_text)))
                                 self._capture_finalized_text = ""
                                 self._finish_capture(final_text, pcm_chunks)
                                 capture_start = 0.0
-                        elif self.cfg.get("hey_ana_enabled"):
+                        elif self.cfg.get("hey_ana_enabled") and wake_rec is not None:
                             is_final = wake_rec.AcceptWaveform(raw_bytes)
                             if is_final:
                                 self._last_matched_partial = ""
                                 cand = json.loads(wake_rec.Result()).get("text", "").strip()
-                                partial_hits = 3 if (cand and is_wake_phrase(cand)) else 0
+                                partial_hits = 2 if (cand and is_wake_phrase(cand)) else 0
                             else:
                                 cand = json.loads(wake_rec.PartialResult()).get("partial", "").strip()
-                                if cand and is_wake_phrase(cand) and rms_raw >= 380.0:
+                                if cand and is_wake_phrase(cand) and rms_raw >= 180.0:
                                     partial_hits = getattr(self, "_partial_wake_hits", 0) + 1
                                 else:
                                     partial_hits = 0
                             self._partial_wake_hits = partial_hits
 
-                            if partial_hits >= 3:
+                            if partial_hits >= 2:
                                 cooldown_s = self.cfg.get("wake_cooldown_ms", 2500) / 1000.0
                                 not_dup = is_final or cand != self._last_matched_partial
                                 if (now - self._last_wake_time) >= cooldown_s and not_dup:
@@ -414,6 +455,23 @@ class WindowsAudioEngine:
                 break
         self._running = False
 
+    def preload_whisper_async(self):
+        """Warm up cached Faster-Whisper model in background so first command has no lag."""
+        engine = (self.cfg.get("stt_engine", "whisper") or "whisper").lower()
+        if engine in ("whisper", "auto") and self.whisper.is_model_cached():
+            threading.Thread(target=self.whisper._ensure_loaded, daemon=True).start()
+
+    @staticmethod
+    def _normalize_for_stt(pcm: np.ndarray) -> np.ndarray:
+        if pcm is None or len(pcm) == 0:
+            return pcm
+        arr = pcm.astype(np.float64)
+        rms = float(np.sqrt(np.mean(arr * arr)))
+        if 80.0 <= rms < 1600.0:
+            gain = min(5.0, 2200.0 / rms)
+            return np.clip(arr * gain, -32767, 32767).astype(np.int16)
+        return pcm
+
     def transcribe_pcm(
         self,
         pcm: np.ndarray,
@@ -425,10 +483,11 @@ class WindowsAudioEngine:
         engine = (self.cfg.get("stt_engine", "whisper") or "whisper").lower()
         min_s = float(self.cfg.get("capture_min_seconds", 0.35))
         min_samples = int(16000 * max(0.1, min_s))
+        pcm_norm = self._normalize_for_stt(pcm)
 
-        if pcm is not None and len(pcm) >= min_samples and engine in ("whisper", "auto"):
+        if pcm_norm is not None and len(pcm_norm) >= min_samples and engine in ("whisper", "auto"):
             res = self.whisper.speech_to_text(
-                pcm,
+                pcm_norm,
                 16000,
                 min_duration_s=min_s,
                 initial_prompt=initial_prompt,
@@ -511,6 +570,7 @@ class WindowsAudioEngine:
         silence_s = max(0.4, float(self.cfg.get("capture_silence_ms", 1000)) / 1000.0)
         voice_thresh = float(self.cfg.get("capture_voice_threshold", 250))
 
+        finalized_parts = []
         with sd.InputStream(
             samplerate=16000,
             channels=1,
@@ -530,27 +590,35 @@ class WindowsAudioEngine:
                     last_change = time.monotonic()
 
                 if rec is not None:
-                    if rec.AcceptWaveform(samples.tobytes()):
+                    if 100.0 <= rms_raw <= 1800.0:
+                        gain = min(5.0, 2400.0 / rms_raw)
+                        raw_bytes = np.clip(samples.astype(np.float64) * gain, -32767, 32767).astype(np.int16).tobytes()
+                    else:
+                        raw_bytes = samples.tobytes()
+                    if rec.AcceptWaveform(raw_bytes):
                         text = json.loads(rec.Result()).get("text", "").strip()
                         if text:
-                            pcm = np.concatenate(chunks)
-                            res = self.transcribe_pcm(pcm, fallback_text=text)
-                            return res["text"], pcm
+                            finalized_parts.append(text)
+                            speech_started = True
+                            last_change = time.monotonic()
+                        last_partial = ""
                     else:
                         p = json.loads(rec.PartialResult()).get("partial", "").strip()
                         if p and p != last_partial:
                             last_partial = p
+                            speech_started = True
                             last_change = time.monotonic()
                             if self.on_partial:
-                                self.on_partial(p)
-                        if last_partial and (time.monotonic() - last_change) > silence_s:
-                            break
+                                self.on_partial(" ".join(finalized_parts + [p]))
+                    if (finalized_parts or last_partial) and (time.monotonic() - last_change) > silence_s:
+                        break
                 elif speech_started and (time.monotonic() - last_change) > silence_s:
                     break
 
         vosk_text = ""
         if rec is not None:
-            vosk_text = json.loads(rec.FinalResult()).get("text", "").strip() or last_partial
+            tail = json.loads(rec.FinalResult()).get("text", "").strip() or last_partial
+            vosk_text = " ".join(filter(None, (*finalized_parts, tail)))
         pcm = np.concatenate(chunks) if chunks else np.array([], dtype=np.int16)
         res = self.transcribe_pcm(pcm, fallback_text=vosk_text)
         return res["text"], pcm
