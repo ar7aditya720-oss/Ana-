@@ -1217,7 +1217,33 @@ def main():
         on_state_change=on_dictation_state_change,
         get_fg_hwnd=get_live_target_hwnd,
     )
-    lan_server = LanSyncServer(get_cfg=lambda: cfg, on_command=lambda txt: handle_command(txt))
+    def _handle_lan_dictate(text: str) -> dict:
+        if not cfg.get("dictation_enabled", True):
+            return {"ok": False, "reply": "Dictation is disabled on Windows."}
+        from transcript_processor import process_transcript
+        formatted = process_transcript(
+            text,
+            mode=cfg.get("dictation_cleanup_mode", "clean"),
+            spoken_punctuation=cfg.get("dictation_spoken_punctuation", True),
+            remove_fillers=cfg.get("dictation_remove_fillers", False),
+            vocabulary=vocabulary,
+        )
+        ins = dictation_ctrl.inserter.insert_text(
+            formatted + " ",
+            target_hwnd=get_live_target_hwnd(),
+            method=cfg.get("dictation_insert_method", "clipboard"),
+            preserve_clipboard=cfg.get("dictation_preserve_clipboard", True),
+            abort_on_focus_change=False,
+        )
+        if ins.get("ok"):
+            return {"ok": True, "reply": "Inserted on PC."}
+        return {"ok": False, "reply": ins.get("error", "Insertion failed.")}
+
+    lan_server = LanSyncServer(
+        get_cfg=lambda: cfg,
+        on_command=lambda txt: handle_command(txt),
+        on_dictate=_handle_lan_dictate,
+    )
     threading.Thread(target=pc_index.ensure_indexed, daemon=True).start()
     threading.Thread(target=memory_store.rebuild_file_index, daemon=True).start()
 

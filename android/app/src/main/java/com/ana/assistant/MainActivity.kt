@@ -417,6 +417,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener, AnaStateB
         })
 
         val lower = raw.trim().lowercase(Locale.getDefault())
+        if (prefs.lanSyncEnabled && (lower.startsWith("dictate on pc ") || lower.startsWith("type on pc "))) {
+            val pcText = raw.trim().replaceFirst(Regex("^(?:dictate|type)\\s+on\\s+pc\\s+", RegexOption.IGNORE_CASE), "")
+            LanSyncBridge.sendDictationToPeer(prefs.lanPeerHost, prefs.lanPeerPort, prefs.lanPairingToken, pcText) { ok, reply ->
+                runOnUiThread {
+                    pushWebJson(JSONObject().apply {
+                        put("state", if (ok) "EXECUTING" else "REJECTED")
+                        put("dialogue", reply)
+                        put("actionText", "DICTATE // $reply")
+                        put("actionDone", true)
+                    })
+                    speak(reply)
+                }
+            }
+            return
+        }
         if (prefs.lanSyncEnabled && (lower.startsWith("on pc ") || lower.startsWith("pc "))) {
             val pcCmd = raw.trim().replaceFirst(Regex("^(?:on\\s+)?pc\\s+", RegexOption.IGNORE_CASE), "")
             LanSyncBridge.sendCommandToPeer(prefs.lanPeerHost, prefs.lanPeerPort, prefs.lanPairingToken, pcCmd) { ok, reply ->

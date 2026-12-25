@@ -6,12 +6,14 @@ import threading
 class LanSyncServer:
     """
     Optional local-network (LAN) TCP JSON bridge allowing an authenticated
-    Android Hey companion on the same Wi-Fi to invoke allow-listed commands.
+    Android Hey companion on the same Wi-Fi to invoke allow-listed commands
+    or send dictated text to the active Windows application.
     """
 
-    def __init__(self, get_cfg, on_command):
+    def __init__(self, get_cfg, on_command, on_dictate=None):
         self.get_cfg = get_cfg
         self.on_command = on_command
+        self.on_dictate = on_dictate
         self._running = False
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
@@ -66,9 +68,19 @@ class LanSyncServer:
             if not expected_token or str(req.get("token", "")).strip() != expected_token:
                 resp = {"ok": False, "reply": "Unauthorized pairing PIN."}
             else:
+                req_type = str(req.get("type", "command")).strip().lower()
                 cmd_text = str(req.get("text", "")).strip()
-                res = self.on_command(cmd_text)
-                resp = {"ok": bool(res.get("ok")), "reply": res.get("reply", "Done.")}
+                if not cmd_text:
+                    resp = {"ok": False, "reply": "Empty request text."}
+                elif req_type == "dictate":
+                    if self.on_dictate:
+                        res = self.on_dictate(cmd_text)
+                        resp = {"ok": bool(res.get("ok")), "reply": res.get("reply", "Inserted.")}
+                    else:
+                        resp = {"ok": False, "reply": "Remote dictation is not enabled."}
+                else:
+                    res = self.on_command(cmd_text)
+                    resp = {"ok": bool(res.get("ok")), "reply": res.get("reply", "Done.")}
             conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
         except Exception:
             pass

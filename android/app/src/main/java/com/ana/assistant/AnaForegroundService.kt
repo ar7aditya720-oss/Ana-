@@ -313,6 +313,21 @@ class AnaForegroundService : Service(), TextToSpeech.OnInitListener {
                 lastTranscript = text
             )
         }
+        val lower = text.trim().lowercase()
+        if (prefs.lanSyncEnabled && (lower.startsWith("dictate on pc ") || lower.startsWith("type on pc "))) {
+            val pcText = text.trim().replaceFirst(Regex("^(?:dictate|type)\\s+on\\s+pc\\s+", RegexOption.IGNORE_CASE), "")
+            LanSyncBridge.sendDictationToPeer(prefs.lanPeerHost, prefs.lanPeerPort, prefs.lanPairingToken, pcText) { _, reply ->
+                mainHandler.post { speak(reply, "ana_reply") }
+            }
+            return
+        }
+        if (prefs.lanSyncEnabled && (lower.startsWith("on pc ") || lower.startsWith("pc "))) {
+            val pcCmd = text.trim().replaceFirst(Regex("^(?:on\\s+)?pc\\s+", RegexOption.IGNORE_CASE), "")
+            LanSyncBridge.sendCommandToPeer(prefs.lanPeerHost, prefs.lanPeerPort, prefs.lanPairingToken, pcCmd) { _, reply ->
+                mainHandler.post { speak(reply, "ana_reply") }
+            }
+            return
+        }
         val outcome = router.execute(text)
         if (outcome.requiresBiometric) {
             val i = Intent(this, MainActivity::class.java).apply {

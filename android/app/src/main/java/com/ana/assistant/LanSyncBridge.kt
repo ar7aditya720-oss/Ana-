@@ -17,6 +17,7 @@ object LanSyncBridge {
         port: Int,
         token: String,
         commandText: String,
+        messageType: String = "command",
         onResult: (ok: Boolean, reply: String) -> Unit
     ) {
         if (host.isBlank()) {
@@ -32,7 +33,7 @@ object LanSyncBridge {
                     val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
                     val payload = JSONObject().apply {
                         put("token", token)
-                        put("type", "command")
+                        put("type", messageType)
                         put("text", commandText)
                     }
                     writer.println(payload.toString())
@@ -48,5 +49,15 @@ object LanSyncBridge {
                 onResult(false, "Could not reach PC companion: ${e.message ?: "connection error"}")
             }
         }.start()
+    }
+
+    fun sendDictationToPeer(
+        host: String,
+        port: Int,
+        token: String,
+        dictatedText: String,
+        onResult: (ok: Boolean, reply: String) -> Unit
+    ) {
+        sendCommandToPeer(host, port, token, dictatedText, messageType = "dictate", onResult = onResult)
     }
 }

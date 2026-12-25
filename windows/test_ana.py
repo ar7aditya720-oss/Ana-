@@ -396,6 +396,38 @@ class AnaWindowsTests(unittest.TestCase):
                 self.assertEqual(inserted, ["Open chrome and search for something. "])
                 self.assertEqual(states, ["listening", "transcribing", "inserting", "completed"])
 
+    def test_lan_sync_dictate_vs_command_isolation(self):
+        import json
+        import socket
+        from lan_sync import LanSyncServer
+
+        received_cmds = []
+        received_dict = []
+        cfg = {"lan_sync_enabled": True, "lan_sync_port": 0, "lan_pairing_token": "654321"}
+        srv = LanSyncServer(
+            get_cfg=lambda: cfg,
+            on_command=lambda t: (received_cmds.append(t), {"ok": True, "reply": "cmd"})[1],
+            on_dictate=lambda t: (received_dict.append(t), {"ok": True, "reply": "dictated"})[1],
+        )
+
+        # Test _handle_client directly via socketpair
+        c1, s1 = socket.socketpair()
+        c1.sendall((json.dumps({"token": "654321", "type": "dictate", "text": "open chrome"}) + "\n").encode("utf-8"))
+        srv._handle_client(s1)
+        resp = json.loads(c1.recv(1024).decode("utf-8"))
+        c1.close()
+        self.assertTrue(resp["ok"])
+        self.assertEqual(received_dict, ["open chrome"])
+        self.assertEqual(received_cmds, [])
+
+        # Wrong token rejected
+        c2, s2 = socket.socketpair()
+        c2.sendall((json.dumps({"token": "000000", "type": "dictate", "text": "hi"}) + "\n").encode("utf-8"))
+        srv._handle_client(s2)
+        resp2 = json.loads(c2.recv(1024).decode("utf-8"))
+        c2.close()
+        self.assertFalse(resp2["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
