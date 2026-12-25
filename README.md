@@ -1,46 +1,115 @@
-# ANA — Local-first personal assistant
+# ANA — Local-First Personal Voice Assistant & Dictation
 
-ANA includes a Windows desktop assistant and an Android companion. Built-in automation works without Ollama or an API key. Local AI is optional.
+ANA is a local-first personal voice assistant for **Windows** with an **Android** companion app. It combines deterministic offline voice commands and Windows automation with a **Notype-inspired speech-to-text dictation mode** that types what you speak into any active Windows application.
 
-## Windows quick start
+**Ollama is completely optional.** All core voice commands, wake-word detection, local speech-to-text, and active-app dictation work offline without Ollama, without cloud APIs, and without API keys.
 
-1. Install **64-bit Python 3.11 or 3.12** from python.org with the Python launcher.
-2. Download the project and extract the entire ZIP (or clone the repository).
-3. Open `windows` and run `INSTALL_AND_RUN.bat`. Internet is needed for dependencies and first-time model downloads.
-4. Look in the system tray (including hidden icons). ANA starts hidden, not as a normal window.
-5. Press **Ctrl+Shift+T** to type a command. Open Settings from the tray and download the offline Vosk speech model for voice input. Press **Ctrl+Shift+A** to listen.
-6. To use hands-free activation, enable **Hey Ana** in Settings after downloading the Vosk model. Say “Hey Ana” or “Hey Assistant”, then speak your command. Wake listening is off by default. Double-clap is separately configurable.
+---
 
-## Automation vs AI
+## 1. Main Features
 
-| Setup | What works |
-| --- | --- |
-| No Ollama | Built-in commands: apps, folders, searches, time, date and supported media controls; typed and voice input (voice needs speech model and microphone). |
-| Ollama running with a model | Built-in commands plus optional natural-language intent planning and AI chat replies. |
-| Ollama missing, stopped or no models | Built-in commands remain available; AI replies require a working local model. |
+- **Layer A — ANA Core (Works Without Ollama):**
+  - Offline wake-word detection (`"Hey ANA"`, `"Hey Assistant"`) and double-clap activation via Vosk/DSP.
+  - Local speech-to-text via **Faster-Whisper** (CPU INT8, lazy-loaded) with **Vosk** as offline fallback.
+  - Deterministic Windows command routing: launch apps, open folders, search Google/YouTube/Brave, control media/volume, reminders, and local SQLite memory.
+  - **Notype-style Dictation Mode:** Hold-to-dictate (`Ctrl+Alt+Space`) and Toggle-to-dictate (`Ctrl+Shift+D`) into Notepad, VS Code, Chrome, Word, Discord, Telegram, and other desktop apps.
+  - **Strict Command vs. Dictation Separation:** Dictation never executes spoken commands (e.g., dictating *"open Chrome"* types those exact words).
+  - **Clipboard Preservation:** Clipboard-based insertion saves your existing clipboard and restores it after pasting; a Unicode `SendInput` typewriter mode is also available.
+  - **Transcript Cleanup & Custom Vocabulary:** Deterministic `clean` and `exact` modes, spoken punctuation, filler removal, and user-managed custom vocabulary.
+  - **LAN Android Bridge:** Opt-in local-network bridge for sending commands (`pc ...`) or dictation (`dictate on pc ...`) from Android to Windows.
+- **Layer B — Optional Local AI (Ollama):**
+  - Disabled by default (`ollama_enabled: false`). When enabled and running locally, provides natural-language intent planning and conversational replies.
+  - If Ollama is missing, stopped, or has no models, ANA Core continues working normally.
 
-To enable AI, install Ollama separately, start its service, download a model (for example `ollama pull llama3.2`), and select the installed model in ANA Settings. Check `ollama list` and enable the local AI brain in Settings. Model speed and memory requirements vary by PC. Ollama is not required for basic automation.
+---
 
-Examples: “open downloads”, “what time is it”, “search YouTube for jazz”. Availability of apps depends on the PC.
+## 2. Windows Installation (For Any PC)
 
-## Optional Windows sign-in
+1. Install **64-bit Python 3.11 or 3.12** from [python.org](https://www.python.org/downloads/). Check **"Add Python to PATH"** during setup.
+2. Download or clone this repository.
+3. Open the `windows` folder and double-click **`INSTALL_AND_RUN.bat`**.
+   - First-time setup creates `windows\.venv`, installs dependencies, verifies imports, and launches ANA in the **system tray** (check hidden tray icons `^`).
+   - Installation logs are saved to `%LOCALAPPDATA%\AnaAssistant\install.log`.
+   - Startup logs are saved to `%LOCALAPPDATA%\AnaAssistant\startup.log`.
+4. *(Optional)* Run **`windows\ADD_TO_STARTUP.bat`** to start ANA automatically when signing in to Windows.
 
-After setup, run `windows\\ADD_TO_STARTUP.bat` to create a startup shortcut. Remove the Hey Assistant shortcut from the Windows Startup folder to disable it. Sign-in launch does not enable microphone listening by itself.
+---
 
-## Troubleshooting
+## 3. First-Run Setup & Speech Models
 
-- No visible window: check hidden tray icons; ANA starts hidden.
-- No voice: download the Vosk model in Settings, check Windows microphone permissions and selected input device, then try Ctrl+Shift+A.
-- First Whisper transcription may download model weights and take longer. Whisper uses CPU; Vosk is the fallback. Initial downloads require internet.
-- Startup failure: inspect `%LOCALAPPDATA%\\AnaAssistant\\startup.log` (paste into File Explorer or open with Notepad). Run the installer in CMD to see dependency errors.
-- Existing incompatible environment: rename `windows\\.venv` to `.venv-old` and rerun the installer with supported Python installed.
-- AI unavailable: check `ollama list`, the Ollama service, and the selected model. Automation does not require AI.
-- Windows hardware, microphones and installed apps vary; compatibility is not guaranteed on every PC. Test on your machine before enabling sign-in or wake listening.
+- **Vosk Offline Model (~40 MB):** Open **Tray → Settings & Phone Link** and click **Download Offline Speech Model**. Required for `"Hey ANA"` wake-word detection and offline Vosk fallback.
+- **Faster-Whisper Models (`tiny`, `base`, `small`, `medium`):** Downloaded automatically on first use and cached locally in `%LOCALAPPDATA%\AnaAssistant\models\whisper`. They are **not** re-downloaded on every launch.
+  - `tiny` / `base`: Fast on ordinary CPU laptops.
+  - `small`: Better accuracy, moderate CPU/RAM.
+  - `medium`: High RAM/CPU usage; recommended only on capable hardware.
+- **Language Selection:** Choose `auto`, `en` (English), `hi` (Hindi), `es`, `fr`, `de` in Settings. *(Note: Mixed Hinglish accuracy varies by Whisper model size and speaker accent.)*
 
-## Android companion
+---
 
-See `README_FIRST.txt` for Android Studio build, permissions, offline model setup and optional LAN pairing. Android is separate from the Windows installer. LAN sync is opt-in and intended for a trusted local network.
+## 4. Shortcuts & Usage
 
-## Development
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Shift+A` | Listen for one **Voice Command** |
+| `Ctrl+Shift+T` | **Type** a command |
+| `Ctrl+Shift+D` | **Toggle Dictation** (start / stop & insert) |
+| `Ctrl+Alt+Space` | **Hold-to-Dictate** (speak while holding, release to insert) |
 
-From `windows`, after installation, run `.venv\\Scripts\\python.exe -m unittest test_ana`. Tests do not replace real microphone and Windows sign-in testing. No cloud API key is required for core automation.
+### Dictation Modes & Cleanup
+- **Clean Mode:** Applies sentence capitalization, conservative punctuation, whitespace cleanup, and optional filler-word removal (`um`, `uh`) locally without Ollama.
+- **Exact Mode:** Preserves your spoken words as closely as possible.
+- **Spoken Punctuation:** Say `"comma"`, `"period"` / `"full stop"`, `"question mark"`, `"exclamation mark"`, `"new line"`, or `"new paragraph"`.
+- **Custom Vocabulary:** Open **Tray → Custom Vocabulary** to add, delete, import (`.txt`/`.json`), or export terms (e.g., `ANA`, `Notype`, `Faster-Whisper`, `Ollama`, project names).
+- **Focus Safety:** By default, if the active window changes before insertion finishes, ANA aborts insertion safely instead of typing into the wrong app.
+
+---
+
+## 5. Optional Ollama Setup
+
+1. Install Ollama from [ollama.com](https://ollama.com) and start it.
+2. Pull a model, for example: `ollama pull llama3.2`
+3. In ANA **Tray → Settings & Phone Link**, enable **Optional Ollama Local Brain**, select your model, and click **Test Ollama Connection**.
+
+---
+
+## 6. Android Companion & LAN Connection
+
+- See `README_FIRST.txt` for Android Studio setup, permissions (`RECORD_AUDIO`, `POST_NOTIFICATIONS`, optional `SYSTEM_ALERT_WINDOW`), and offline Vosk model download.
+- **LAN Pairing:** Enable **LAN Android Phone Bridge** in Windows Settings, note your PC IP, Port (`48251`), and 6-digit Pairing PIN, and enter them in Android Settings.
+- **Voice Forwarding:** Say `"pc open youtube"` to run a command on Windows, or `"dictate on pc hello world"` to insert text into the active Windows app.
+- **Android Limitation:** Standard Android apps cannot type directly into arbitrary third-party Android apps without an Android Input Method (IME) keyboard service; Android dictation forwarding targets your paired Windows PC.
+
+---
+
+## 7. Privacy & Security
+
+- **Local-First:** Audio capture, wake-word detection, Vosk, and Faster-Whisper run locally on your PC. No cloud API key is required.
+- **No Permanent Audio Storage:** Microphone audio is buffered in memory for transcription and not saved permanently by default.
+- **Log Hygiene:** Diagnostic reports and startup logs do not record private dictated transcripts.
+- **LAN Bridge:** Disabled by default, restricted to your local network, and protected by a 6-digit pairing PIN.
+
+---
+
+## 8. Diagnostics & Troubleshooting
+
+- **System Diagnostics:** Open **Tray → System Diagnostics** to check Python version, dependencies, detected microphones, Vosk/Whisper model status, optional Ollama status, and LAN IPs.
+- **No visible window:** ANA starts in the system tray (check hidden icons).
+- **Text didn't insert into an elevated/admin app:** Windows UIPI blocks `SendInput` from non-admin apps into Administrator windows. Run target apps normally or run ANA with matching privileges.
+- **Hotkey conflict:** Change dictation hotkeys in Settings; any registration error is shown in Settings.
+
+---
+
+## 9. Uninstallation
+
+Run **`windows\UNINSTALL.bat`** to remove the Windows Startup shortcut, then close ANA from the tray, delete the repository folder, and optionally delete `%LOCALAPPDATA%\AnaAssistant`.
+
+---
+
+## 10. Automated Tests
+
+From `windows/` (using Python 3.11 or 3.12):
+```bat
+python -m compileall -q .
+python -m unittest -v test_ana
+```
+*(Note: Automated unit tests use mocked audio/Win32 backends and do not replace testing with a real microphone or physical Android device.)*

@@ -428,6 +428,34 @@ class AnaWindowsTests(unittest.TestCase):
         c2.close()
         self.assertFalse(resp2["ok"])
 
+    def test_config_persistence_and_dictation_toggle_cancel(self):
+        from unittest.mock import patch
+        import config as cfg_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_cfg_path = os.path.join(tmp, "config.json")
+            with patch.object(cfg_mod, "DATA_DIR", tmp), patch.object(cfg_mod, "CONFIG_PATH", tmp_cfg_path):
+                c = cfg_mod.load_config()
+                self.assertFalse(c["ollama_enabled"])
+                self.assertEqual(c["dictation_cleanup_mode"], "clean")
+                c["whisper_model"] = "small"
+                c["dictation_hotkey_toggle"] = "ctrl+alt+d"
+                cfg_mod.save_config(c)
+
+                c2 = cfg_mod.load_config()
+                self.assertEqual(c2["whisper_model"], "small")
+                self.assertEqual(c2["dictation_hotkey_toggle"], "ctrl+alt+d")
+
+        cfg = dict(DEFAULT_CONFIG)
+        engine = WindowsAudioEngine(cfg=cfg)
+        ctrl = DictationController(get_cfg=lambda: cfg, audio_engine=engine, get_fg_hwnd=lambda: 123)
+        with patch.object(engine, "is_running", return_value=True), \
+             patch.object(engine, "stop_dictation_capture", return_value=np.array([], dtype=np.int16)):
+            ctrl.toggle(target_hwnd=123)
+            self.assertTrue(ctrl.is_listening())
+            ctrl.cancel()
+            self.assertEqual(ctrl.state, "idle")
+
 
 if __name__ == "__main__":
     unittest.main()
