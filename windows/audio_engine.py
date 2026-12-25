@@ -198,7 +198,10 @@ class WindowsAudioEngine:
         self._model: Model | None = None
         self._last_wake_time = 0.0
         self._last_matched_partial = ""
-        self.whisper = FasterWhisperAdapter(\n            cfg.get("whisper_model", "tiny"), cfg.get("whisper_language", "auto")\n        )\n        self.last_stt_status = "Vosk ready; Whisper loads on first command."
+        self.whisper = FasterWhisperAdapter(
+            cfg.get("whisper_model", "tiny"), cfg.get("whisper_language", "auto")
+        )
+        self.last_stt_status = "Vosk ready; Whisper loads on first command."
 
         self.clap_detector = DoubleClapDetector(
             min_ms=cfg.get("clap_interval_min_ms", 150),
@@ -224,7 +227,8 @@ class WindowsAudioEngine:
 
     def refresh_config(self, cfg: dict):
         self.cfg = cfg
-        self.whisper.set_model_size(cfg.get("whisper_model", "tiny"))\n        self.whisper.set_language(cfg.get("whisper_language", "auto"))
+        self.whisper.set_model_size(cfg.get("whisper_model", "tiny"))
+        self.whisper.set_language(cfg.get("whisper_language", "auto"))
         self.clap_detector.update_settings(
             cfg.get("clap_interval_min_ms", 150),
             cfg.get("clap_interval_max_ms", 900),
