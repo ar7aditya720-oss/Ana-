@@ -12,12 +12,16 @@ from audio_engine import DoubleClapDetector, WindowsAudioEngine, is_wake_phrase
 from commands_win import WindowsCommandRouter
 from config import DEFAULT_CONFIG
 from diagnostics import format_diagnostics_report, run_diagnostics
+from dictation import DictationController
 from intent_learner import AdaptiveIntentLearner
 from local_brain import ALLOWLISTED_INTENTS, OllamaLocalBrain
 from memory_store import MemoryStore
 from pc_index import PcResourceIndex
 from stt_whisper import FasterWhisperAdapter
+from text_inserter import TextInserter
+from transcript_processor import process_transcript
 from tts_piper import PiperTtsAdapter
+from vocabulary import VocabularyManager
 from voice_profile import VoiceProfileManager
 
 
@@ -266,6 +270,131 @@ class AnaWindowsTests(unittest.TestCase):
         report = format_diagnostics_report(diag)
         self.assertIn("Available:", report)
         self.assertIn("Ollama (optional): Disabled in settings", report)
+
+    def test_vocabulary_and_transcript_processor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vocab = VocabularyManager(path=os.path.join(tmp, "vocab.json"))
+            self.assertTrue(vocab.add_term("TypeRacer", spoken_forms=["type racer"]))
+            self.assertTrue(vocab.update_term("TypeRacer", "TypeRacer", spoken_forms=["type racer", "typeracer"]))
+            self.assertIn("TypeRacer", vocab.build_whisper_prompt())
+
+            raw = "um i am testing type racer comma and the the faster whisper period"
+            exact = process_transcript(raw, mode="exact", spoken_punctuation=True, vocabulary=vocab)
+            self.assertIn("TypeRacer,", exact)
+            self.assertIn("Faster-Whisper.", exact)
+            self.assertIn("the the", exact)
+
+            clean = process_transcript(
+                raw,
+                mode="clean",
+                spoken_punctuation=True,
+                remove_fillers=True,
+                vocabulary=vocab,
+            )
+            self.assertEqual(clean, "I am testing TypeRacer, and the Faster-Whisper.")
+
+            txt_out = os.path.join(tmp, "export.txt")
+            vocab.export_file(txt_out)
+            vocab2 = VocabularyManager(path=os.path.join(tmp, "vocab2.json"))
+            added = vocab2.import_file(txt_out)
+            self.assertGreaterEqual(added, 1)
+            self.assertTrue(vocab.delete_term("TypeRacer"))
+
+    def test_text_inserter_clipboard_preservation_and_focus_safety(self):
+        class FakeBackend:
+            def __init__(self, initial="user-clipboard", fail_paste=False):
+                self.clip = initial
+                self.fail_paste = fail_paste
+                self.pasted = []
+                self.typed = []
+
+            def get_text(self):
+                return True, self.clip
+
+            def set_text(self, t):
+                self.clip = t
+                return True
+
+            def clear(self):
+                self.clip = None
+                return True
+
+            def send_ctrl_v(self):
+                if self.fail_paste:
+                    return False
+                self.pasted.append(self.clip)
+                return True
+
+            def send_unicode_text(self, t, delay_s=0.0):
+                self.typed.append(t)
+                return True
+
+        # 1. Normal clipboard insertion restores original clipboard
+        backend = FakeBackend(initial="keep-me")
+        inserter = TextInserter(backend=backend, get_fg_hwnd=lambda: 101)
+        res = inserter.insert_text("Hello world", target_hwnd=101, restore_delay_s=0.0)
+        self.assertTrue(res["ok"])
+        self.assertEqual(backend.pasted, ["Hello world"])
+        self.assertEqual(backend.clip, "keep-me")
+
+        # 2. Clipboard restored even when paste fails
+        fail_backend = FakeBackend(initial="keep-on-error", fail_paste=True)
+        fail_inserter = TextInserter(backend=fail_backend, get_fg_hwnd=lambda: 101)
+        res_fail = fail_inserter.insert_text("Dictated", target_hwnd=101, restore_delay_s=0.0)
+        self.assertFalse(res_fail["ok"])
+        self.assertEqual(fail_backend.clip, "keep-on-error")
+
+        # 3. Focus change aborts safely
+        res_focus = inserter.insert_text("Wrong window", target_hwnd=101, restore_delay_s=0.0)
+        self.assertTrue(res_focus["ok"])
+        res_changed = TextInserter(backend=backend, get_fg_hwnd=lambda: 202).insert_text(
+            "Wrong window", target_hwnd=101, abort_on_focus_change=True, restore_delay_s=0.0
+        )
+        self.assertFalse(res_changed["ok"])
+        self.assertIn("changed", res_changed["error"].lower())
+
+        # 4. Typewriter mode
+        res_tw = inserter.insert_text("Unicode ✓", target_hwnd=101, method="typewriter")
+        self.assertTrue(res_tw["ok"])
+        self.assertEqual(backend.typed, ["Unicode ✓"])
+
+    def test_dictation_never_executes_commands_and_transitions(self):
+        from unittest.mock import patch
+
+        cfg = dict(DEFAULT_CONFIG)
+        cfg["dictation_cleanup_mode"] = "clean"
+        engine = WindowsAudioEngine(cfg=cfg)
+        states = []
+        inserted = []
+
+        class FakeInserter:
+            def insert_text(self, text, **kwargs):
+                inserted.append(text)
+                return {"ok": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vocab = VocabularyManager(path=os.path.join(tmp, "v.json"))
+            ctrl = DictationController(
+                get_cfg=lambda: cfg,
+                audio_engine=engine,
+                vocabulary=vocab,
+                inserter=FakeInserter(),
+                on_state_change=lambda info: states.append(info["state"]),
+                get_fg_hwnd=lambda: 555,
+            )
+
+            # Simulate running audio engine + spoken command text during dictation
+            with patch.object(engine, "is_running", return_value=True), \
+                 patch.object(engine, "stop_dictation_capture", return_value=np.ones(16000, dtype=np.int16) * 400), \
+                 patch.object(engine, "transcribe_pcm", return_value={"ok": True, "text": "open chrome and search for something", "engine": "whisper"}), \
+                 patch("commands_win.webbrowser.open") as mock_browser:
+                self.assertTrue(ctrl.start(mode="hold", target_hwnd=555))
+                self.assertTrue(ctrl.is_listening())
+                res = ctrl.stop_and_insert(async_worker=False)
+                self.assertTrue(res["ok"])
+                mock_browser.assert_not_called()
+                self.assertEqual(inserted, ["Open chrome and search for something. "])
+                self.assertEqual(states, ["listening", "transcribing", "inserting", "completed"])
 
 
 if __name__ == "__main__":
