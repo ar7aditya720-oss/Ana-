@@ -19,6 +19,7 @@ echo.
 echo Stopping any previous Hey instance...
 powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*ana.pyw*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 echo Hey setup complete. Starting Hey...
-start "" .venv\Scripts\pythonw.exe ana.pyw
-echo Hey is running in the system tray. Say "Hey" or press Ctrl+Shift+A.
+start "" .venv\Scripts\pythonw.exe launch_ana.pyw
+echo Launch requested. Check the system tray. Press Ctrl+Shift+A to listen.
+echo Startup log: %LOCALAPPDATA%\AnaAssistant\startup.log
 pause
