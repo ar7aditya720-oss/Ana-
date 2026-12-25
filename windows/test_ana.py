@@ -8,8 +8,10 @@ WIN_DIR = os.path.dirname(os.path.abspath(__file__))
 if WIN_DIR not in sys.path:
     sys.path.insert(0, WIN_DIR)
 
-from audio_engine import DoubleClapDetector, is_wake_phrase
+from audio_engine import DoubleClapDetector, WindowsAudioEngine, is_wake_phrase
 from commands_win import WindowsCommandRouter
+from config import DEFAULT_CONFIG
+from diagnostics import format_diagnostics_report, run_diagnostics
 from intent_learner import AdaptiveIntentLearner
 from local_brain import ALLOWLISTED_INTENTS, OllamaLocalBrain
 from memory_store import MemoryStore
@@ -218,6 +220,52 @@ class AnaWindowsTests(unittest.TestCase):
                 res_disabled = router_disabled.execute("tell me a random story")
                 mock_plan.assert_not_called()
                 self.assertEqual(res_disabled["intent_id"], "unknown")
+
+    def test_whisper_config_and_vosk_fallback(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = FasterWhisperAdapter(model_size="medium", language="hi", beam_size=4, download_root=tmp)
+            self.assertEqual(adapter.model_size, "medium")
+            self.assertEqual(adapter.language, "hi")
+            self.assertFalse(adapter.is_model_cached())
+            adapter.set_model_size("invalid_size")
+            self.assertEqual(adapter.model_size, "tiny")
+
+            cfg = dict(DEFAULT_CONFIG)
+            cfg["stt_engine"] = "whisper"
+            engine = WindowsAudioEngine(cfg=cfg)
+            pcm = np.ones(16000, dtype=np.int16) * 500
+            with patch.object(engine.whisper, "speech_to_text", return_value={"ok": False, "text": "", "error": "model missing"}), \
+                 patch.object(engine, "_transcribe_with_vosk", return_value="hello world"):
+                res = engine.transcribe_pcm(pcm)
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["engine"], "vosk")
+                self.assertEqual(res["text"], "hello world")
+
+    def test_audio_engine_dictation_isolation(self):
+        cfg = dict(DEFAULT_CONFIG)
+        clap_hits = []
+        engine = WindowsAudioEngine(cfg=cfg, on_double_clap=lambda: clap_hits.append(1))
+        engine.start_dictation_capture()
+        self.assertTrue(engine.is_dictating())
+        engine.start_command_capture()
+        self.assertFalse(engine._capture_command)
+        engine._handle_double_clap()
+        self.assertEqual(clap_hits, [])
+        pcm = engine.stop_dictation_capture()
+        self.assertFalse(engine.is_dictating())
+        self.assertEqual(len(pcm), 0)
+
+    def test_diagnostics_report_without_ollama(self):
+        cfg = dict(DEFAULT_CONFIG)
+        cfg["ollama_enabled"] = False
+        diag = run_diagnostics(cfg, whisper_adapter=FasterWhisperAdapter(), local_brain=OllamaLocalBrain())
+        self.assertIn("required", diag)
+        self.assertIn("optional", diag)
+        report = format_diagnostics_report(diag)
+        self.assertIn("Available:", report)
+        self.assertIn("Ollama (optional): Disabled in settings", report)
 
 
 if __name__ == "__main__":

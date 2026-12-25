@@ -191,6 +191,9 @@ class WindowsAudioEngine:
 
         self._running = False
         self._capture_command = False
+        self._capture_dictation = False
+        self._dictation_chunks: list[np.ndarray] = []
+        self._dictation_lock = threading.Lock()
         self._capture_finalized_text = ""
         self._muted = False
         self._mute_until = 0.0
@@ -198,10 +201,15 @@ class WindowsAudioEngine:
         self._model: Model | None = None
         self._last_wake_time = 0.0
         self._last_matched_partial = ""
+        self.on_stt_status = None
         self.whisper = FasterWhisperAdapter(
-            cfg.get("whisper_model", "tiny"), cfg.get("whisper_language", "auto")
+            cfg.get("whisper_model", "tiny"),
+            cfg.get("whisper_language", "auto"),
+            beam_size=cfg.get("whisper_beam_size", 3),
+            vad_filter=cfg.get("whisper_vad_enabled", True),
+            device=cfg.get("whisper_device", "cpu"),
         )
-        self.last_stt_status = "Vosk ready; Whisper loads on first command."
+        self.last_stt_status = "Vosk ready; Whisper loads on first use."
 
         self.clap_detector = DoubleClapDetector(
             min_ms=cfg.get("clap_interval_min_ms", 150),
@@ -211,7 +219,7 @@ class WindowsAudioEngine:
         )
 
     def _handle_double_clap(self):
-        if not self._is_muted() and self.on_double_clap:
+        if not self._is_muted() and not self._capture_dictation and self.on_double_clap:
             self.on_double_clap()
 
     def set_muted(self, muted: bool):
@@ -223,12 +231,37 @@ class WindowsAudioEngine:
         return self._muted or time.monotonic() < self._mute_until
 
     def start_command_capture(self):
+        if self._capture_dictation:
+            return
         self._capture_command = True
+
+    def start_dictation_capture(self):
+        """Enter dictation capture on the shared stream; suppresses wake-word & double-clap."""
+        with self._dictation_lock:
+            self._capture_command = False
+            self._dictation_chunks = []
+            self._capture_dictation = True
+
+    def stop_dictation_capture(self) -> np.ndarray:
+        """Exit dictation capture and return captured 16 kHz mono int16 PCM."""
+        with self._dictation_lock:
+            self._capture_dictation = False
+            chunks = self._dictation_chunks
+            self._dictation_chunks = []
+        return np.concatenate(chunks) if chunks else np.array([], dtype=np.int16)
+
+    def is_dictating(self) -> bool:
+        return self._capture_dictation
 
     def refresh_config(self, cfg: dict):
         self.cfg = cfg
-        self.whisper.set_model_size(cfg.get("whisper_model", "tiny"))
-        self.whisper.set_language(cfg.get("whisper_language", "auto"))
+        self.whisper.configure(
+            model_size=cfg.get("whisper_model", "tiny"),
+            language=cfg.get("whisper_language", "auto"),
+            beam_size=cfg.get("whisper_beam_size", 3),
+            vad_filter=cfg.get("whisper_vad_enabled", True),
+            device=cfg.get("whisper_device", "cpu"),
+        )
         self.clap_detector.update_settings(
             cfg.get("clap_interval_min_ms", 150),
             cfg.get("clap_interval_max_ms", 900),
@@ -285,6 +318,12 @@ class WindowsAudioEngine:
                             self.on_rms(min(1.0, rms_val))
                         if self._is_muted():
                             self.clap_detector.reset()
+                            continue
+
+                        if self._capture_dictation:
+                            with self._dictation_lock:
+                                if self._capture_dictation:
+                                    self._dictation_chunks.append(samples.copy())
                             continue
 
                         if self.cfg.get("double_clap_enabled") and not self._capture_command:
@@ -375,41 +414,102 @@ class WindowsAudioEngine:
                 break
         self._running = False
 
+    def transcribe_pcm(
+        self,
+        pcm: np.ndarray,
+        fallback_text: str = "",
+        initial_prompt: str | None = None,
+        on_status=None,
+    ) -> dict:
+        """Transcribe 16 kHz mono int16 PCM using Faster-Whisper with Vosk fallback."""
+        engine = (self.cfg.get("stt_engine", "whisper") or "whisper").lower()
+        min_s = float(self.cfg.get("capture_min_seconds", 0.35))
+        min_samples = int(16000 * max(0.1, min_s))
+
+        if pcm is not None and len(pcm) >= min_samples and engine in ("whisper", "auto"):
+            res = self.whisper.speech_to_text(
+                pcm,
+                16000,
+                min_duration_s=min_s,
+                initial_prompt=initial_prompt,
+                on_status=on_status or self.on_stt_status,
+            )
+            if res.get("ok") and res.get("text"):
+                lang = res.get("language") or "auto"
+                conf = res.get("confidence", 0.0)
+                status = f"Faster-Whisper ({lang}, {conf:.0%} confidence)"
+                self.last_stt_status = status
+                return {
+                    "ok": True,
+                    "text": res["text"],
+                    "engine": "whisper",
+                    "language": lang,
+                    "confidence": conf,
+                    "status": status,
+                }
+            reason = res.get("error") or "No speech recognized"
+            vosk_text = fallback_text or self._transcribe_with_vosk(pcm)
+            status = f"Vosk fallback used (Whisper: {reason})"
+            self.last_stt_status = status
+            return {
+                "ok": bool(vosk_text),
+                "text": vosk_text,
+                "engine": "vosk",
+                "language": "en",
+                "confidence": 0.0,
+                "status": status,
+            }
+
+        vosk_text = fallback_text or self._transcribe_with_vosk(pcm)
+        status = "Vosk (configured engine or audio too short)"
+        self.last_stt_status = status
+        return {
+            "ok": bool(vosk_text),
+            "text": vosk_text,
+            "engine": "vosk",
+            "language": "en",
+            "confidence": 0.0,
+            "status": status,
+        }
+
+    def _transcribe_with_vosk(self, pcm: np.ndarray) -> str:
+        if pcm is None or len(pcm) == 0 or not is_vosk_model_ready():
+            return ""
+        try:
+            if self._model is None:
+                self._model = Model(MODEL_DIR)
+            rec = KaldiRecognizer(self._model, 16000.0)
+            rec.AcceptWaveform(pcm.tobytes())
+            return json.loads(rec.FinalResult()).get("text", "").strip()
+        except Exception:
+            return ""
+
     def _finish_capture(self, text: str, chunks: list[np.ndarray]):
         self._capture_command = False
         pcm = np.concatenate(chunks) if chunks else np.array([], dtype=np.int16)
-        final_text = text
-        # Keep Vosk as the immediate fallback. Whisper is the preferred local
-        # recognizer for complete commands; wake-word detection remains Vosk-only.
-        engine = (self.cfg.get("stt_engine", "whisper") or "whisper").lower()
-        if len(pcm) >= 5600 and engine in ("whisper", "auto"):
-            res = self.whisper.speech_to_text(pcm, 16000)
-            if res.get("ok") and res.get("text"):
-                final_text = res["text"]
-                self.last_stt_status = (
-                    f"Faster-Whisper ({res.get('language') or 'auto'}, "
-                    f"{res.get('confidence', 0.0):.0%} estimated segment confidence)"
-                )
-            else:
-                reason = res.get("error") or "No speech recognized"
-                self.last_stt_status = f"Vosk fallback used; Whisper: {reason}"
-                if not final_text:
-                    final_text = ""
-        else:
-            self.last_stt_status = "Vosk (configured engine or audio too short)"
+        result = self.transcribe_pcm(pcm, fallback_text=text)
         if self.on_command_captured:
-            self.on_command_captured(final_text, pcm)
+            self.on_command_captured(result["text"], pcm)
 
     def listen_single_shot_offline(self, timeout_s: float = 6.0) -> tuple[str, np.ndarray]:
-        if not is_vosk_model_ready():
+        engine = (self.cfg.get("stt_engine", "whisper") or "whisper").lower()
+        vosk_ready = is_vosk_model_ready()
+        if not vosk_ready and engine == "vosk":
             raise RuntimeError("Offline Vosk model is not installed.")
-        if self._model is None:
-            self._model = Model(MODEL_DIR)
-        rec = KaldiRecognizer(self._model, 16000.0)
+
+        rec = None
+        if vosk_ready:
+            if self._model is None:
+                self._model = Model(MODEL_DIR)
+            rec = KaldiRecognizer(self._model, 16000.0)
+
         chunks = []
         start = time.monotonic()
         last_partial = ""
         last_change = start
+        speech_started = False
+        silence_s = max(0.4, float(self.cfg.get("capture_silence_ms", 1000)) / 1000.0)
+        voice_thresh = float(self.cfg.get("capture_voice_threshold", 250))
 
         with sd.InputStream(
             samplerate=16000,
@@ -421,23 +521,36 @@ class WindowsAudioEngine:
             while (time.monotonic() - start) < timeout_s:
                 data, _ = stream.read(400)
                 samples = data.reshape(-1)
+                rms_raw = float(np.sqrt(np.mean(samples.astype(np.float64) ** 2)))
                 if self.on_rms:
-                    rms_val = float(np.sqrt(np.mean(samples.astype(np.float64) ** 2))) / 5500.0
-                    self.on_rms(min(1.0, rms_val))
+                    self.on_rms(min(1.0, rms_raw / 5500.0))
                 chunks.append(samples.copy())
-                if rec.AcceptWaveform(samples.tobytes()):
-                    text = json.loads(rec.Result()).get("text", "").strip()
-                    if text:
-                        return text, np.concatenate(chunks)
-                else:
-                    p = json.loads(rec.PartialResult()).get("partial", "").strip()
-                    if p and p != last_partial:
-                        last_partial = p
-                        last_change = time.monotonic()
-                        if self.on_partial:
-                            self.on_partial(p)
-                    if last_partial and (time.monotonic() - last_change) > 1.1:
-                        break
-        final_text = json.loads(rec.FinalResult()).get("text", "").strip() or last_partial
+                if rms_raw >= voice_thresh:
+                    speech_started = True
+                    last_change = time.monotonic()
+
+                if rec is not None:
+                    if rec.AcceptWaveform(samples.tobytes()):
+                        text = json.loads(rec.Result()).get("text", "").strip()
+                        if text:
+                            pcm = np.concatenate(chunks)
+                            res = self.transcribe_pcm(pcm, fallback_text=text)
+                            return res["text"], pcm
+                    else:
+                        p = json.loads(rec.PartialResult()).get("partial", "").strip()
+                        if p and p != last_partial:
+                            last_partial = p
+                            last_change = time.monotonic()
+                            if self.on_partial:
+                                self.on_partial(p)
+                        if last_partial and (time.monotonic() - last_change) > silence_s:
+                            break
+                elif speech_started and (time.monotonic() - last_change) > silence_s:
+                    break
+
+        vosk_text = ""
+        if rec is not None:
+            vosk_text = json.loads(rec.FinalResult()).get("text", "").strip() or last_partial
         pcm = np.concatenate(chunks) if chunks else np.array([], dtype=np.int16)
-        return final_text, pcm
+        res = self.transcribe_pcm(pcm, fallback_text=vosk_text)
+        return res["text"], pcm
