@@ -789,7 +789,7 @@ def _replace_previous_instance():
             if not pid or pid in (my_pid, parent_pid):
                 continue
             cmd = " ".join(proc.info.get("cmdline") or []).lower()
-            if "ana.pyw" in cmd:
+            if "ana.pyw" in cmd or "launch_ana.pyw" in cmd:
                 try:
                     proc.kill()
                 except Exception:
