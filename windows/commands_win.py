@@ -259,9 +259,18 @@ class WindowsCommandRouter:
                 return {"ok": True, "reply": msg, "intent_id": "close_tab"}
             proc = ALLOWLISTED_CLOSE_PROCS.get(target)
             if proc:
-                cp = subprocess.run(["taskkill", "/IM", proc], creationflags=subprocess.CREATE_NO_WINDOW)
-                if cp.returncode == 0:
-                    return {"ok": True, "reply": f"Closed {target}.", "intent_id": "close_app"}
+                try:
+                    cp = subprocess.run(
+                        ["taskkill", "/IM", proc],
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=3,
+                    )
+                    if cp.returncode == 0:
+                        return {"ok": True, "reply": f"Closed {target}.", "intent_id": "close_app"}
+                except Exception:
+                    pass
             return {"ok": False, "reply": msg, "intent_id": "close_tab"}
 
         # 4. Brave search ("brave search X", "bro search X", "in brave search X")

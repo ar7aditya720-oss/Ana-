@@ -142,6 +142,8 @@ class AnaWindowsTests(unittest.TestCase):
             self.assertIsInstance(OllamaLocalBrain(), OllamaLocalBrain)
 
     def test_close_never_opens_app(self):
+        from unittest.mock import patch
+
         with tempfile.TemporaryDirectory() as tmp:
             learner = AdaptiveIntentLearner(model_path=os.path.join(tmp, "intent.json"))
             idx = PcResourceIndex()
@@ -152,11 +154,70 @@ class AnaWindowsTests(unittest.TestCase):
             idx.launch_app = lambda item: launched.append(item["label"]) or True
             router = WindowsCommandRouter(learner=learner, pc_index=idx)
 
-            for phrase in ("close outlook", "hey close outlook", "please close outlook app", "exit outlook", "Close Outlook."):
-                res = router.execute(phrase)
-                self.assertNotIn(res["intent_id"], ("open_pc_app", "open_email"), f"Unexpected open for {phrase}: {res}")
-                self.assertNotIn("Opening", res["reply"], f"Unexpected reply for {phrase}: {res}")
-                self.assertEqual(launched, [], f"launch_app should not be called for {phrase}")
+            with patch("commands_win._close_tab_or_window_by_name", return_value=(False, "I didn't see outlook open.")), \
+                 patch("commands_win.subprocess.run") as mock_run:
+                mock_run.return_value.returncode = 1
+                for phrase in ("close outlook", "hey close outlook", "please close outlook app", "exit outlook", "Close Outlook."):
+                    res = router.execute(phrase)
+                    self.assertNotIn(res["intent_id"], ("open_pc_app", "open_email"), f"Unexpected open for {phrase}: {res}")
+                    self.assertNotIn("Opening", res["reply"], f"Unexpected reply for {phrase}: {res}")
+                    self.assertEqual(launched, [], f"launch_app should not be called for {phrase}")
+
+    def test_ollama_optional_and_graceful_fallback(self):
+        from unittest.mock import patch
+        import requests
+
+        with tempfile.TemporaryDirectory() as tmp:
+            learner = AdaptiveIntentLearner(model_path=os.path.join(tmp, "intent.json"))
+            idx = PcResourceIndex()
+            idx._indexed = True
+            idx.apps = []
+            idx.folders = []
+            brain = OllamaLocalBrain(model="llama3.2:latest")
+
+            # Simulate Ollama completely offline
+            with patch("local_brain.requests.get", side_effect=requests.ConnectionError("Connection refused")):
+                status = brain.test_connection()
+                self.assertFalse(status["reachable"])
+                self.assertFalse(status["available"])
+                self.assertFalse(brain.is_available())
+
+                router = WindowsCommandRouter(
+                    learner=learner,
+                    pc_index=idx,
+                    brain=brain,
+                    get_cfg=lambda: {"ollama_enabled": True},
+                )
+                # Core commands still work without Ollama
+                res_time = router.execute("what time is it")
+                self.assertTrue(res_time["ok"])
+                self.assertEqual(res_time["intent_id"], "time")
+
+                # Unknown query degrades gracefully without crashing
+                res_unk = router.execute("explain quantum entanglement in detail")
+                self.assertFalse(res_unk["ok"])
+                self.assertEqual(res_unk["intent_id"], "unknown")
+
+            # Simulate Ollama running but with no models installed
+            with patch("local_brain.requests.get") as mock_get:
+                mock_get.return_value.status_code = 200
+                mock_get.return_value.json.return_value = {"models": []}
+                status = brain.test_connection()
+                self.assertTrue(status["reachable"])
+                self.assertFalse(status["available"])
+                self.assertFalse(status["selected_model_installed"])
+
+            # Simulate Ollama disabled via config even if brain is passed
+            router_disabled = WindowsCommandRouter(
+                learner=learner,
+                pc_index=idx,
+                brain=brain,
+                get_cfg=lambda: {"ollama_enabled": False},
+            )
+            with patch.object(brain, "plan_intent") as mock_plan:
+                res_disabled = router_disabled.execute("tell me a random story")
+                mock_plan.assert_not_called()
+                self.assertEqual(res_disabled["intent_id"], "unknown")
 
 
 if __name__ == "__main__":

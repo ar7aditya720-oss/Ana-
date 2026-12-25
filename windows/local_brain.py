@@ -75,6 +75,39 @@ class OllamaLocalBrain:
     def is_available(self) -> bool:
         return len(self.list_models()) > 0
 
+    def test_connection(self) -> dict:
+        """Non-blocking capability check for optional Ollama service and models."""
+        try:
+            r = requests.get(f"{OLLAMA_BASE}/api/tags", timeout=1.5)
+            if r.status_code != 200:
+                return {
+                    "reachable": False,
+                    "available": False,
+                    "models": [],
+                    "selected_model": self.model,
+                    "selected_model_installed": False,
+                    "error": f"Ollama returned HTTP {r.status_code}",
+                }
+            models = [m["name"] for m in r.json().get("models", []) if m.get("name")]
+            has_selected = self.model in models
+            return {
+                "reachable": True,
+                "available": len(models) > 0,
+                "models": models,
+                "selected_model": self.model,
+                "selected_model_installed": has_selected,
+                "error": "" if models else "Ollama is running, but no models are installed.",
+            }
+        except Exception as exc:
+            return {
+                "reachable": False,
+                "available": False,
+                "models": [],
+                "selected_model": self.model,
+                "selected_model_installed": False,
+                "error": f"Ollama not reachable ({exc.__class__.__name__})",
+            }
+
     def _pick_models_for_query(self, transcript: str) -> list[str]:
         installed = self.list_models()
         if not installed:
