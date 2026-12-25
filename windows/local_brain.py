@@ -78,7 +78,7 @@ class OllamaLocalBrain:
     def _pick_models_for_query(self, transcript: str) -> list[str]:
         installed = self.list_models()
         if not installed:
-            return [self.model] if self.model else []
+            return []
         low = transcript.lower()
         preferred = []
         if any(w in low for w in ("code", "python", "kotlin", "javascript", "bug", "error", "program", "script", "function")):
