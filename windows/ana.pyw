@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, simpledialog, ttk
 import keyboard
 import pystray
 from PIL import Image, ImageDraw
@@ -24,12 +24,15 @@ from audio_engine import (
 )
 from commands_win import WindowsCommandRouter, get_active_window_hwnd
 from config import DATA_DIR, ensure_data_dir, load_config, save_config
+from diagnostics import format_diagnostics_report, run_diagnostics
+from dictation import DictationController
 from intent_learner import AdaptiveIntentLearner
 from lan_sync import LanSyncServer, get_all_lan_ips
 from local_brain import OllamaLocalBrain
 from memory_store import MemoryStore
 from pc_index import PcResourceIndex
 from tts_piper import PiperTtsAdapter
+from vocabulary import VocabularyManager
 from voice_profile import VoiceProfileManager
 
 TRANSPARENT_KEY = "#010101"
@@ -48,16 +51,24 @@ learner = AdaptiveIntentLearner()
 pc_index = PcResourceIndex()
 voice_profile = VoiceProfileManager()
 memory_store = MemoryStore()
+vocabulary = VocabularyManager()
 local_brain = OllamaLocalBrain(model=cfg.get("ollama_model", "llama3.2:latest"))
 piper_tts = PiperTtsAdapter()
 audio_engine: WindowsAudioEngine | None = None
+dictation_ctrl: DictationController | None = None
 router: WindowsCommandRouter | None = None
 lan_server: LanSyncServer | None = None
 tray_icon = None
+hotkey_status_msg = ""
 
 root: tk.Tk | None = None
 orb_canvas: tk.Canvas | None = None
 caption_label: tk.Label | None = None
+dictation_win: tk.Toplevel | None = None
+dictation_state_lbl: tk.Label | None = None
+dictation_meta_lbl: tk.Label | None = None
+dictation_preview_lbl: tk.Label | None = None
+dictation_btn: tk.Button | None = None
 orb_visible = False
 current_state = "SLEEPING"
 live_rms = 0.0
@@ -608,10 +619,79 @@ def open_settings_dialog():
             vp_lbl.config(text="Added Hey to Windows Startup.")
 
     # Local AI Brain (Ollama), Faster-Whisper & SQLite Memory
-    lbl("LOCAL AI BRAIN & MEMORY", size=11, bold=True).pack(anchor="w", padx=16, pady=(12, 4))
-    ollama_var = tk.BooleanVar(value=cfg.get("ollama_enabled", True))
+    lbl("SPEECH & DICTATION (NOTYPE-INSPIRED)", size=11, bold=True).pack(anchor="w", padx=16, pady=(12, 4))
+
+    whisper_var = tk.StringVar(value=cfg.get("whisper_model", "tiny"))
+    lbl("Faster-Whisper STT size (CPU INT8; medium needs more RAM):", size=9).pack(anchor="w", padx=16, pady=(4, 0))
+    wm_menu = tk.OptionMenu(body, whisper_var, "tiny", "base", "small", "medium")
+    wm_menu.config(bg="#13161E", fg="white", relief="flat", highlightthickness=0)
+    wm_menu.pack(fill="x", padx=16, pady=2)
+
+    stt_var = tk.StringVar(value=cfg.get("stt_engine", "whisper"))
+    lbl("Speech Recognition Engine:", size=9).pack(anchor="w", padx=16, pady=(4, 0))
+    stt_menu = tk.OptionMenu(body, stt_var, "whisper", "vosk")
+    stt_menu.config(bg="#13161E", fg="white", relief="flat", highlightthickness=0)
+    stt_menu.pack(fill="x", padx=16, pady=2)
+
+    lang_var = tk.StringVar(value=cfg.get("whisper_language", "auto"))
+    lbl("Recognition Language (auto, en, hi, es, fr, de):", size=9).pack(anchor="w", padx=16, pady=(4, 0))
+    lang_menu = tk.OptionMenu(body, lang_var, "auto", "en", "hi", "es", "fr", "de")
+    lang_menu.config(bg="#13161E", fg="white", relief="flat", highlightthickness=0)
+    lang_menu.pack(fill="x", padx=16, pady=2)
+
+    vad_var = tk.BooleanVar(value=cfg.get("whisper_vad_enabled", True))
+    dict_en_var = tk.BooleanVar(value=cfg.get("dictation_enabled", True))
+    punct_var = tk.BooleanVar(value=cfg.get("dictation_spoken_punctuation", True))
+    filler_var = tk.BooleanVar(value=cfg.get("dictation_remove_fillers", False))
+    clip_pres_var = tk.BooleanVar(value=cfg.get("dictation_preserve_clipboard", True))
+    focus_abort_var = tk.BooleanVar(value=cfg.get("dictation_abort_on_focus_change", True))
+
+    for text, var in [
+        ("Enable Whisper Voice Activity Detection (VAD)", vad_var),
+        ("Enable Dictation Mode (active-app typing)", dict_en_var),
+        ("Spoken punctuation ('comma', 'period', 'new line')", punct_var),
+        ("Remove filler words ('um', 'uh') in Clean mode", filler_var),
+        ("Preserve & restore user clipboard", clip_pres_var),
+        ("Abort insertion if active window changes", focus_abort_var),
+    ]:
+        tk.Checkbutton(
+            body, text=text, variable=var, bg="#07080B", fg="#E5E7EB",
+            selectcolor="#1A1E29", activebackground="#07080B", activeforeground="#38BDF8",
+        ).pack(anchor="w", padx=16, pady=1)
+
+    cleanup_var = tk.StringVar(value=cfg.get("dictation_cleanup_mode", "clean"))
+    lbl("Transcript Cleanup Mode (clean / exact):", size=9).pack(anchor="w", padx=16, pady=(4, 0))
+    tk.OptionMenu(body, cleanup_var, "clean", "exact").pack(fill="x", padx=16, pady=2)
+
+    insert_var = tk.StringVar(value=cfg.get("dictation_insert_method", "clipboard"))
+    lbl("Text Insertion Method (clipboard / typewriter):", size=9).pack(anchor="w", padx=16, pady=(4, 0))
+    tk.OptionMenu(body, insert_var, "clipboard", "typewriter").pack(fill="x", padx=16, pady=2)
+
+    hk_row = tk.Frame(body, bg="#07080B")
+    hk_row.pack(fill="x", padx=16, pady=4)
+    tk.Label(hk_row, text="Toggle Hotkey:", bg="#07080B", fg="#9CA3AF", font=("Segoe UI", 8)).pack(side="left")
+    hk_toggle_entry = tk.Entry(hk_row, bg="#13161E", fg="white", relief="flat", width=15)
+    hk_toggle_entry.insert(0, cfg.get("dictation_hotkey_toggle", "ctrl+shift+d"))
+    hk_toggle_entry.pack(side="left", padx=(4, 10))
+    tk.Label(hk_row, text="Hold Hotkey:", bg="#07080B", fg="#9CA3AF", font=("Segoe UI", 8)).pack(side="left")
+    hk_hold_entry = tk.Entry(hk_row, bg="#13161E", fg="white", relief="flat", width=15)
+    hk_hold_entry.insert(0, cfg.get("dictation_hotkey_hold", "ctrl+alt+space"))
+    hk_hold_entry.pack(side="left", padx=4)
+
+    if audio_engine:
+        lbl(f"Last STT: {audio_engine.last_stt_status}", fg="#9CA3AF", size=8).pack(anchor="w", padx=16, pady=2)
+    if hotkey_status_msg:
+        lbl(f"Hotkeys: {hotkey_status_msg}", fg="#FBBF24", size=8).pack(anchor="w", padx=16, pady=2)
+
+    util_row = tk.Frame(body, bg="#07080B")
+    util_row.pack(fill="x", padx=16, pady=4)
+    tk.Button(util_row, text="Custom Vocabulary", command=open_vocabulary_dialog, bg="#13161E", fg="#38BDF8", relief="flat", pady=4).pack(side="left", padx=(0, 6))
+    tk.Button(util_row, text="System Diagnostics", command=open_diagnostics_dialog, bg="#13161E", fg="#38BDF8", relief="flat", pady=4).pack(side="left")
+
+    lbl("OPTIONAL LOCAL AI BRAIN (OLLAMA) & MEMORY", size=11, bold=True).pack(anchor="w", padx=16, pady=(12, 4))
+    ollama_var = tk.BooleanVar(value=cfg.get("ollama_enabled", False))
     tk.Checkbutton(
-        body, text="Use Ollama Local Brain for natural/Hinglish understanding", variable=ollama_var,
+        body, text="Enable optional Ollama Local Brain (ANA Core works without it)", variable=ollama_var,
         bg="#07080B", fg="#E5E7EB", selectcolor="#1A1E29", activebackground="#07080B", activeforeground="#38BDF8"
     ).pack(anchor="w", padx=16)
 
@@ -622,17 +702,26 @@ def open_settings_dialog():
     om_menu.config(bg="#13161E", fg="white", relief="flat", highlightthickness=0)
     om_menu.pack(fill="x", padx=16, pady=2)
 
-    whisper_var = tk.StringVar(value=cfg.get("whisper_model", "tiny"))
-    lbl("Faster-Whisper STT size:", size=9).pack(anchor="w", padx=16, pady=(4, 0))
-    wm_menu = tk.OptionMenu(body, whisper_var, "tiny", "base", "small")
-    wm_menu.config(bg="#13161E", fg="white", relief="flat", highlightthickness=0)
-    wm_menu.pack(fill="x", padx=16, pady=2)
+    ollama_status_lbl = lbl("Ollama status: Not tested", fg="#9CA3AF", size=8)
+    ollama_status_lbl.pack(anchor="w", padx=16)
 
-    stt_var = tk.StringVar(value=cfg.get("stt_engine", "whisper"))
-    lbl("Speech Recognition Engine:", size=9).pack(anchor="w", padx=16, pady=(4, 0))
-    stt_menu = tk.OptionMenu(body, stt_var, "whisper", "vosk")
-    stt_menu.config(bg="#13161E", fg="white", relief="flat", highlightthickness=0)
-    stt_menu.pack(fill="x", padx=16, pady=2)
+    def test_ollama_btn():
+        ollama_status_lbl.config(text="Testing Ollama connection…", fg="#38BDF8")
+
+        def _check():
+            local_brain.model = ollama_var_m.get()
+            st = local_brain.test_connection()
+            if st["available"]:
+                msg = f"Connected ({len(st['models'])} model(s); selected: {'found' if st['selected_model_installed'] else 'not pulled'})"
+                col = "#34D399"
+            else:
+                msg = st.get("error") or "Ollama unavailable (ANA Core still works)"
+                col = "#FBBF24"
+            win.after(0, lambda: ollama_status_lbl.config(text=msg, fg=col))
+
+        threading.Thread(target=_check, daemon=True).start()
+
+    tk.Button(body, text="Test Ollama Connection", command=test_ollama_btn, bg="#13161E", fg="white", relief="flat", pady=4).pack(anchor="w", padx=16, pady=3)
 
     piper_status = "Piper Neural TTS: Ready" if piper_tts.is_available() else "Piper Neural TTS: Not installed (using Windows SAPI)"
     lbl(piper_status, fg="#9CA3AF", size=8).pack(anchor="w", padx=16, pady=(2, 4))
@@ -676,10 +765,22 @@ def open_settings_dialog():
         cfg["ollama_model"] = ollama_var_m.get()
         cfg["whisper_model"] = whisper_var.get()
         cfg["stt_engine"] = stt_var.get()
+        cfg["whisper_language"] = lang_var.get()
+        cfg["whisper_vad_enabled"] = bool(vad_var.get())
+        cfg["dictation_enabled"] = bool(dict_en_var.get())
+        cfg["dictation_spoken_punctuation"] = bool(punct_var.get())
+        cfg["dictation_remove_fillers"] = bool(filler_var.get())
+        cfg["dictation_preserve_clipboard"] = bool(clip_pres_var.get())
+        cfg["dictation_abort_on_focus_change"] = bool(focus_abort_var.get())
+        cfg["dictation_cleanup_mode"] = cleanup_var.get()
+        cfg["dictation_insert_method"] = insert_var.get()
+        cfg["dictation_hotkey_toggle"] = hk_toggle_entry.get().strip().lower() or "ctrl+shift+d"
+        cfg["dictation_hotkey_hold"] = hk_hold_entry.get().strip().lower() or "ctrl+alt+space"
         local_brain.model = cfg["ollama_model"]
         sel = mic_var.get()
         cfg["mic_device_index"] = None if sel == "System Default" else int(sel.split(":", 1)[0])
         sync_background_services()
+        register_hotkeys()
         win.destroy()
 
     btn_row = tk.Frame(body, bg="#07080B")
@@ -758,9 +859,13 @@ def tray():
     for _ in range(5):
         try:
             menu = pystray.Menu(
-                pystray.MenuItem("Listen (Hey)", lambda: root.after(0, listen_once)),
+                pystray.MenuItem("Listen (Command — Ctrl+Shift+A)", lambda: root.after(0, listen_once)),
+                pystray.MenuItem("Start / Stop Dictation", lambda: root.after(0, toggle_dictation)),
+                pystray.MenuItem("Show Dictation Bar", lambda: root.after(0, show_dictation_window)),
                 pystray.MenuItem("Stop Speaking", lambda: stop_speaking()),
                 pystray.MenuItem("Type Command", lambda: root.after(0, open_type_dialog)),
+                pystray.MenuItem("Custom Vocabulary", lambda: root.after(0, open_vocabulary_dialog)),
+                pystray.MenuItem("System Diagnostics", lambda: root.after(0, open_diagnostics_dialog)),
                 pystray.MenuItem("Settings & Phone Link", lambda: root.after(0, open_settings_dialog)),
                 pystray.MenuItem("Hide Orb", lambda: hide_orb()),
                 pystray.MenuItem("Quit Hey", lambda icon, item: quit_app()),
@@ -770,6 +875,274 @@ def tray():
             return
         except Exception:
             time.sleep(2.0)
+
+
+DICTATION_COLORS = {
+    "idle": ("#9CA3AF", "#13161E"),
+    "listening": ("#EF4444", "#2B1218"),
+    "transcribing": ("#FBBF24", "#271F10"),
+    "inserting": ("#38BDF8", "#0F2434"),
+    "completed": ("#34D399", "#0E2921"),
+    "error": ("#F43F5E", "#2E1019"),
+}
+
+
+def show_dictation_window():
+    global dictation_win, dictation_state_lbl, dictation_meta_lbl, dictation_preview_lbl, dictation_btn
+    if not root:
+        return
+    if dictation_win is not None:
+        try:
+            if dictation_win.winfo_exists():
+                dictation_win.deiconify()
+                dictation_win.lift()
+                return
+        except Exception:
+            dictation_win = None
+
+    win = tk.Toplevel(root)
+    dictation_win = win
+    win.title("ANA — Dictation")
+    win.geometry("360x140")
+    win.configure(bg="#0B0F19")
+    win.attributes("-topmost", True)
+    win.resizable(False, False)
+
+    top = tk.Frame(win, bg="#0B0F19")
+    top.pack(fill="x", padx=12, pady=(10, 4))
+    dictation_state_lbl = tk.Label(
+        top,
+        text="DICTATION: IDLE",
+        bg="#13161E",
+        fg="#9CA3AF",
+        font=("Segoe UI", 9, "bold"),
+        padx=8,
+        pady=3,
+    )
+    dictation_state_lbl.pack(side="left")
+    dictation_btn = tk.Button(
+        top,
+        text="Start",
+        command=toggle_dictation,
+        bg="#0284C7",
+        fg="white",
+        relief="flat",
+        font=("Segoe UI", 8, "bold"),
+        padx=10,
+        pady=2,
+    )
+    dictation_btn.pack(side="right")
+    tk.Button(
+        top,
+        text="Cancel",
+        command=lambda: dictation_ctrl.cancel() if dictation_ctrl else None,
+        bg="#374151",
+        fg="white",
+        relief="flat",
+        font=("Segoe UI", 8),
+        padx=8,
+        pady=2,
+    ).pack(side="right", padx=(0, 6))
+
+    engine_name = cfg.get("stt_engine", "whisper")
+    lang_name = cfg.get("whisper_language", "auto")
+    dictation_meta_lbl = tk.Label(
+        win,
+        text=f"Engine: {engine_name} | Lang: {lang_name} | Mode: {cfg.get('dictation_cleanup_mode', 'clean')}",
+        bg="#0B0F19",
+        fg="#9CA3AF",
+        font=("Segoe UI", 8),
+        anchor="w",
+    )
+    dictation_meta_lbl.pack(fill="x", padx=12)
+
+    dictation_preview_lbl = tk.Label(
+        win,
+        text="Hold or press toggle hotkey to dictate into any active app.",
+        bg="#0B0F19",
+        fg="#E5E7EB",
+        font=("Segoe UI", 9),
+        wraplength=336,
+        justify="left",
+        anchor="w",
+    )
+    dictation_preview_lbl.pack(fill="x", padx=12, pady=(4, 8))
+
+    def _on_close():
+        global dictation_win
+        if dictation_ctrl and dictation_ctrl.is_listening():
+            dictation_ctrl.cancel()
+        dictation_win = None
+        win.destroy()
+
+    win.protocol("WM_DELETE_WINDOW", _on_close)
+
+
+def on_dictation_state_change(info: dict):
+    if not root:
+        return
+
+    def _apply():
+        state = info.get("state", "idle")
+        fg, bg = DICTATION_COLORS.get(state, DICTATION_COLORS["idle"])
+        if state in ("listening", "transcribing", "inserting", "error"):
+            show_dictation_window()
+        if dictation_state_lbl and dictation_state_lbl.winfo_exists():
+            dur = info.get("duration_s", 0.0)
+            suffix = f" ({dur:.1f}s)" if state == "listening" else ""
+            dictation_state_lbl.config(text=f"DICTATION: {state.upper()}{suffix}", fg=fg, bg=bg)
+        if dictation_meta_lbl and dictation_meta_lbl.winfo_exists():
+            target = info.get("target_title") or "Active Window"
+            dictation_meta_lbl.config(
+                text=f"Engine: {cfg.get('stt_engine', 'whisper')} | Lang: {cfg.get('whisper_language', 'auto')} | Target: {target[:28]}"
+            )
+        if dictation_preview_lbl and dictation_preview_lbl.winfo_exists():
+            txt = info.get("preview") or info.get("message") or ""
+            dictation_preview_lbl.config(text=txt)
+        if dictation_btn and dictation_btn.winfo_exists():
+            dictation_btn.config(text="Stop & Insert" if state == "listening" else "Start")
+
+    root.after(0, _apply)
+
+
+def toggle_dictation():
+    if dictation_ctrl:
+        dictation_ctrl.toggle(target_hwnd=get_live_target_hwnd())
+
+
+def open_vocabulary_dialog():
+    if not root:
+        return
+    vw = tk.Toplevel(root)
+    vw.title("ANA — Custom Vocabulary")
+    vw.geometry("420x400")
+    vw.configure(bg="#07080B")
+    vw.attributes("-topmost", True)
+
+    lb = tk.Listbox(vw, bg="#13161E", fg="#F3F4F6", selectbackground="#0284C7", font=("Segoe UI", 9))
+    lb.pack(fill="both", expand=True, padx=12, pady=(12, 8))
+
+    def refresh():
+        lb.delete(0, "end")
+        for e in vocabulary.list_terms():
+            spoken = f"  ({', '.join(e['spoken_forms'])})" if e.get("spoken_forms") else ""
+            lb.insert("end", f"{e['term']}{spoken}")
+
+    def add_item():
+        term = simpledialog.askstring("Add Term", "Exact term / spelling:", parent=vw)
+        if term:
+            spoken = simpledialog.askstring("Spoken Forms (Optional)", "Comma-separated spoken variants (optional):", parent=vw)
+            forms = [s.strip() for s in (spoken or "").split(",") if s.strip()]
+            vocabulary.add_term(term, forms)
+            refresh()
+
+    def del_item():
+        sel = lb.curselection()
+        if not sel:
+            return
+        line = lb.get(sel[0])
+        term = line.split("  (", 1)[0].strip()
+        vocabulary.delete_term(term)
+        refresh()
+
+    def imp_items():
+        path = filedialog.askopenfilename(parent=vw, filetypes=[("Text or JSON", "*.txt *.json")])
+        if path:
+            vocabulary.import_file(path)
+            refresh()
+
+    def exp_items():
+        path = filedialog.asksaveasfilename(parent=vw, defaultextension=".txt", filetypes=[("Text", "*.txt"), ("JSON", "*.json")])
+        if path:
+            vocabulary.export_file(path)
+
+    row = tk.Frame(vw, bg="#07080B")
+    row.pack(fill="x", padx=12, pady=(0, 12))
+    for label, cmd, col in [
+        ("Add", add_item, "#0284C7"),
+        ("Delete", del_item, "#4a1d2c"),
+        ("Import", imp_items, "#13161E"),
+        ("Export", exp_items, "#13161E"),
+    ]:
+        tk.Button(row, text=label, command=cmd, bg=col, fg="white", relief="flat", padx=10, pady=4).pack(side="left", padx=(0, 6))
+    refresh()
+
+
+def open_diagnostics_dialog():
+    if not root:
+        return
+    dw = tk.Toplevel(root)
+    dw.title("ANA — System Diagnostics")
+    dw.geometry("500x440")
+    dw.configure(bg="#07080B")
+    dw.attributes("-topmost", True)
+
+    txt = tk.Text(dw, bg="#13161E", fg="#E5E7EB", font=("Consolas", 9), relief="flat", wrap="word")
+    txt.pack(fill="both", expand=True, padx=12, pady=(12, 8))
+    diag = run_diagnostics(
+        cfg,
+        whisper_adapter=audio_engine.whisper if audio_engine else None,
+        local_brain=local_brain,
+        piper_tts=piper_tts,
+    )
+    report = format_diagnostics_report(diag)
+    txt.insert("1.0", report)
+    txt.config(state="disabled")
+
+    def copy_rep():
+        dw.clipboard_clear()
+        dw.clipboard_append(report)
+
+    tk.Button(dw, text="Copy Report", command=copy_rep, bg="#0284C7", fg="white", relief="flat", pady=5).pack(pady=(0, 10))
+
+
+def register_hotkeys():
+    global hotkey_status_msg
+    errors = []
+    try:
+        keyboard.unhook_all()
+    except Exception:
+        pass
+    try:
+        keyboard.add_hotkey("ctrl+shift+a", listen_once)
+    except Exception as exc:
+        errors.append(f"ctrl+shift+a: {exc}")
+    try:
+        keyboard.add_hotkey("ctrl+shift+t", lambda: root.after(0, open_type_dialog))
+    except Exception as exc:
+        errors.append(f"ctrl+shift+t: {exc}")
+
+    toggle_hk = (cfg.get("dictation_hotkey_toggle") or "ctrl+shift+d").strip().lower()
+    hold_hk = (cfg.get("dictation_hotkey_hold") or "ctrl+alt+space").strip().lower()
+    if toggle_hk in ("ctrl+shift+a", "ctrl+shift+t"):
+        errors.append(f"Toggle hotkey '{toggle_hk}' conflicts with ANA command shortcut.")
+    else:
+        try:
+            keyboard.add_hotkey(toggle_hk, toggle_dictation)
+        except Exception as exc:
+            errors.append(f"{toggle_hk}: {exc}")
+
+    if hold_hk in ("ctrl+shift+a", "ctrl+shift+t", toggle_hk):
+        errors.append(f"Hold hotkey '{hold_hk}' conflicts with another shortcut.")
+    else:
+        try:
+            hold_parts = [p.strip() for p in hold_hk.split("+") if p.strip()]
+            trigger_key = hold_parts[-1] if hold_parts else "space"
+
+            def _on_hold_start():
+                if dictation_ctrl and not dictation_ctrl.is_listening():
+                    dictation_ctrl.start(mode="hold", target_hwnd=get_live_target_hwnd())
+
+            def _on_hold_release(_ev):
+                if dictation_ctrl and dictation_ctrl.is_listening() and dictation_ctrl.mode == "hold":
+                    dictation_ctrl.stop_and_insert()
+
+            keyboard.add_hotkey(hold_hk, _on_hold_start)
+            keyboard.on_release_key(trigger_key, _on_hold_release)
+        except Exception as exc:
+            errors.append(f"{hold_hk}: {exc}")
+
+    hotkey_status_msg = "; ".join(errors) if errors else f"OK (Toggle: {toggle_hk}, Hold: {hold_hk})"
 
 
 def _set_rms(val: float):
@@ -814,7 +1187,7 @@ def _replace_previous_instance():
 
 
 def main():
-    global root, orb_canvas, caption_label, audio_engine, router, lan_server
+    global root, orb_canvas, caption_label, audio_engine, dictation_ctrl, router, lan_server
     _replace_previous_instance()
 
     router = WindowsCommandRouter(
@@ -836,6 +1209,13 @@ def main():
         on_partial=lambda p: set_orb_state("ACTIVE", p),
         on_error=lambda err: set_orb_state("REJECTED", err),
         on_rms=_set_rms,
+    )
+    dictation_ctrl = DictationController(
+        get_cfg=lambda: cfg,
+        audio_engine=audio_engine,
+        vocabulary=vocabulary,
+        on_state_change=on_dictation_state_change,
+        get_fg_hwnd=get_live_target_hwnd,
     )
     lan_server = LanSyncServer(get_cfg=lambda: cfg, on_command=lambda txt: handle_command(txt))
     threading.Thread(target=pc_index.ensure_indexed, daemon=True).start()
@@ -896,17 +1276,9 @@ def main():
     root.withdraw()
 
     threading.Thread(target=tray, daemon=True).start()
-    try:
-        keyboard.add_hotkey("ctrl+shift+a", listen_once)
-    except Exception:
-        pass
-
+    register_hotkeys()
     sync_background_services()
     _animate_orb()
-    try:
-        keyboard.add_hotkey("ctrl+shift+t", lambda: root.after(0, open_type_dialog))
-    except Exception:
-        pass
     root.mainloop()
 
 
